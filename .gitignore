@@ -1,0 +1,25 @@
+# 보안
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+
+# 해시 파일
+*.sha256
+
+# 생성 파일
+*_preview.png
+failed_*.txt
+report_*.json
+
+# 설정 (사용자별)
+config.json

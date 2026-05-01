@@ -1,0 +1,18 @@
+Collecting psd-tools
+  Downloading psd_tools-1.16.0-cp314-cp314-win_amd64.whl.metadata (4.4 kB)
+Collecting typing-extensions>=4.0 (from psd-tools)
+  Using cached typing_extensions-4.15.0-py3-none-any.whl.metadata (3.3 kB)
+Collecting attrs>=23.0.0 (from psd-tools)
+  Downloading attrs-26.1.0-py3-none-any.whl.metadata (8.8 kB)
+Requirement already satisfied: Pillow>=10.3.0 in I:\Work\Coding\Test01\.venv\Lib\site-packages (from psd-tools) (12.2.0)
+Requirement already satisfied: numpy in I:\Work\Coding\Test01\.venv\Lib\site-packages (from psd-tools) (2.4.4)
+Downloading psd_tools-1.16.0-cp314-cp314-win_amd64.whl (564 kB)
+   ---------------------------------------- 564.1/564.1 kB 11.0 MB/s  0:00:00
+Downloading attrs-26.1.0-py3-none-any.whl (67 kB)
+Using cached typing_extensions-4.15.0-py3-none-any.whl (44 kB)
+Installing collected packages: typing-extensions, attrs, psd-tools
+
+Successfully installed attrs-26.1.0 psd-tools-1.16.0 typing-extensions-4.15.0
+
+[notice] A new release of pip is available: 26.0.1 -> 26.1
+[notice] To update, run: python.exe -m pip install --upgrade pip
