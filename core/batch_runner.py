@@ -210,7 +210,7 @@ def _try_sampler_screenshot(
         sampler_app = find_sampler_app(sampler_install)
         if not sampler_app or not sampler_app.exists():
             return False
-        load_wait = float(getattr(cfg, "sampler_load_wait", 25))
+        load_wait = float(getattr(cfg, "sampler_load_wait", 40))
         return capture_sbsar_thumbnail(
             sampler_app = sampler_app,
             sbsar_path  = sbsar_path,
