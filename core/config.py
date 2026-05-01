@@ -56,7 +56,7 @@ class AppConfig:
     render_timeout: int  = 120        # sbsrender 1회 최대 대기 시간(초)
 
     # ── 3D Sampler ─────────────────────────────────
-    sampler_load_wait: int = 60       # Sampler 재질 렌더링 대기 시간(초)
+    sampler_load_wait: int = 80       # Sampler 재질 렌더링 대기 시간(초)
 
     # ── Blender ────────────────────────────────────
     blend_load_wait: int = 20         # Blender Frame All + OpenGL 렌더 대기 시간(초)
@@ -96,6 +96,8 @@ class AppConfig:
         valid = {f.name for f in cls.__dataclass_fields__.values()
                  if f.name not in cls.__dataclass_fields__["_EXCLUDE_FROM_JSON"].default_factory()}
         filtered = {k: v for k, v in data.items() if k in valid}
+        if filtered.get("sampler_load_wait") == 60:
+            filtered["sampler_load_wait"] = 80
         return cls(**filtered)
 
 

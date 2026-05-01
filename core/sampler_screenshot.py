@@ -7,8 +7,9 @@ core/sampler_screenshot.py — Adobe Substance 3D Sampler 스크린샷 썸네일
   → 창 최대화
   → 초기 팝업 자동 처리
   → 렌더링 대기 (load_wait 초)
+  → 종료 시도 후 '취소' 입력으로 뷰포트 안정화
   → 창 가운데 기준 정사각형 스크린샷
-  → Alt+F4 종료 → '저장 안 함' 버튼 클릭 (저장 다이얼로그 처리)
+  → Alt+F4 → '저장 안 함' 버튼 클릭으로 종료
 """
 from __future__ import annotations
 
@@ -226,6 +227,15 @@ def _cancel_close_dialog(sampler_pid: int, timeout: float = 8.0) -> bool:
     """
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < timeout:
+        hwnd = _find_sampler_window(sampler_pid)
+        if hwnd:
+            try:
+                _user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        time.sleep(0.1)
+        _send_escape()
+        time.sleep(0.3)
         if _find_and_click_button(sampler_pid, _CANCEL_TEXTS):
             return True
         time.sleep(0.3)
@@ -341,7 +351,7 @@ def capture_sbsar_thumbnail(
     sbsar_path:     Path,
     output_path:    Path,
     resolution:     int   = 512,
-    load_wait:      float = 60.0,
+    load_wait:      float = 80.0,
     window_timeout: float = 90.0,
 ) -> bool:
     """
@@ -409,15 +419,7 @@ def capture_sbsar_thumbnail(
             hwnd = _find_sampler_window(sampler_pid) or hwnd
             time.sleep(3.0)
 
-        # ⑥ Alt+F4 → '취소'(또는 Esc) 로 Sampler 를 열린 상태로 유지
-        #    저장 다이얼로그가 나타나면 재질이 완전히 로드됐음을 의미합니다.
-        hwnd = _find_sampler_window(sampler_pid) or hwnd
-        _alt_f4(hwnd)
-        time.sleep(1.5)   # 저장 다이얼로그 출현 대기
-        _cancel_close_dialog(sampler_pid, timeout=8.0)
-        time.sleep(2.0)   # 다이얼로그 닫힌 후 뷰포트 완전 안정화
-
-        # ⑦ 스크린샷 직전 팝업 최종 확인 후 제거
+        # ⑥ 스크린샷 직전 팝업 최종 확인 후 제거
         hwnd = _find_sampler_window(sampler_pid) or hwnd
         if not hwnd:
             return False
@@ -436,6 +438,19 @@ def capture_sbsar_thumbnail(
         _refresh_viewport(hwnd)
         time.sleep(2.0)
 
+        # ⑦ 종료 시도 → '취소' 입력으로 Sampler 를 열린 상태로 유지
+        #    저장 다이얼로그가 나타난 뒤 닫히면 뷰포트 렌더링이 안정화됩니다.
+        hwnd = _find_sampler_window(sampler_pid) or hwnd
+        _alt_f4(hwnd)
+        time.sleep(1.5)   # 저장 다이얼로그 출현 대기
+        _cancel_close_dialog(sampler_pid, timeout=8.0)
+        time.sleep(2.0)   # 다이얼로그 닫힌 후 뷰포트 안정화
+
+        # ⑧ 스크린샷
+        hwnd = _find_sampler_window(sampler_pid) or hwnd
+        if not hwnd:
+            return False
+        _refresh_viewport(hwnd)
         img = _capture_center_square(hwnd, resolution)
         if img is None:
             return False
@@ -451,6 +466,14 @@ def capture_sbsar_thumbnail(
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         img.save(str(output_path))
+
+        # ⑨ Alt+F4 → '저장 안 함' 으로 종료
+        hwnd = _find_sampler_window(sampler_pid) or hwnd
+        if hwnd:
+            _alt_f4(hwnd)
+            time.sleep(1.0)   # 저장 다이얼로그 출현 대기
+            _close_without_saving(sampler_pid, timeout=1.0)
+
         return output_path.exists()
 
     except Exception:

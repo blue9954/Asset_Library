@@ -13,6 +13,7 @@ def test_default_config():
     assert cfg.tessellation == 4
     assert cfg.exposure == 0.0
     assert cfg.changed_only is True
+    assert cfg.sampler_load_wait == 80
     assert cfg.theme == "dark"
 
 
@@ -52,6 +53,11 @@ def test_corrupted_config_returns_default(tmp_path, monkeypatch):
 def test_from_dict_ignores_unknown_keys():
     cfg = AppConfig.from_dict({"thumbnail_resolution": 256, "unknown_key": "value"})
     assert cfg.thumbnail_resolution == 256
+
+
+def test_from_dict_migrates_old_sampler_wait_default():
+    cfg = AppConfig.from_dict({"sampler_load_wait": 60})
+    assert cfg.sampler_load_wait == 80
 
 
 def test_bundle_asset_paths_exist():

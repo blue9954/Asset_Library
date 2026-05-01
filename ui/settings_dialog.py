@@ -307,7 +307,7 @@ class SettingsDialog(QDialog):
         self._sampler_load_wait = QSpinBox()
         self._sampler_load_wait.setRange(5, 120)
         self._sampler_load_wait.setSuffix(" 초")
-        self._sampler_load_wait.setValue(getattr(self._cfg, "sampler_load_wait", 60))
+        self._sampler_load_wait.setValue(getattr(self._cfg, "sampler_load_wait", 80))
         self._sampler_load_wait.setToolTip(
             "3D Sampler로 SBSAR를 열었을 때 재질이 렌더링될 때까지 대기하는 시간입니다.\n"
             "복잡한 재질은 더 긴 대기 시간이 필요할 수 있습니다."
