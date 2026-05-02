@@ -2,6 +2,7 @@ Asset Library Tool
 
 개인 작업 환경에서 반복적으로 발생하는 에셋 탐색 및 관리 비효율을 해결하기 위해 개발한 파일 기반 에셋 브라우저입니다.
 
+
 Overview
 
 대량의 Substance / 이미지 / 3D 파일을 사용하는 과정에서 다음과 같은 문제가 발생합니다:
@@ -12,7 +13,9 @@ Overview
 
 본 툴은 이러한 문제를 해결하기 위해 썸네일 기반 시각적 탐색 + 태그 필터링 시스템을 중심으로 설계되었습니다.
 
+
 Key Features
+
 파일 기반 에셋 브라우징
 
 폴더 구조를 유지하면서 빠르게 탐색 가능
@@ -55,6 +58,7 @@ Houdini
 
 
 Preview
+
 <img width="1804" height="1172" alt="제목 없음-1" src="https://github.com/user-attachments/assets/920995f5-9a3d-4d4c-8ad1-0d6301de8339" />
 
 <img width="1805" height="1169" alt="Animation" src="https://github.com/user-attachments/assets/7b2c2a93-ed04-4c4b-9a16-241b55acf6c2" />
@@ -68,6 +72,7 @@ Usage
 썸네일 생성 버튼을 실행합니다
 태그 및 검색 기능을 이용해 에셋을 탐색합니다
 
+
 Purpose
 
 이 프로젝트는 다음을 목표로 합니다:
@@ -76,12 +81,14 @@ Purpose
 에셋 탐색 시간 단축
 개인 작업 환경 최적화
 
+
 Tech Notes
 
 File system 기반 구조
 썸네일 캐싱 처리
 태그 기반 필터링 로직
 경량 UI 설계
+
 
 Disclaimer
 
