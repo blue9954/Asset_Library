@@ -19,7 +19,7 @@ Key Features
 
 썸네일 자동 생성
 
-Substance 파일 및 이미지 기반 미리보기 지원
+Substance 파일 및 blender, Houdini 이미지 기반 미리보기 지원
 
 파일 검색 기능
 
@@ -38,6 +38,7 @@ Substance 파일 및 이미지 기반 미리보기 지원
 중복 파일 식별 및 정리 지원
 
 적용되는 DCC및 파일형식 목록은 다음과 같습니다.
+
 Substance Painter
 
 Substace Designer
