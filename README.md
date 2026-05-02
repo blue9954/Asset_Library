@@ -62,6 +62,7 @@ Preview
 
 
 Usage
+
 작업 폴더를 지정합니다
 썸네일 생성 버튼을 실행합니다
 태그 및 검색 기능을 이용해 에셋을 탐색합니다
@@ -75,6 +76,7 @@ Purpose
 개인 작업 환경 최적화
 
 Tech Notes
+
 File system 기반 구조
 썸네일 캐싱 처리
 태그 기반 필터링 로직
@@ -95,4 +97,7 @@ Notes
 
 제 블로그 주소입니다.
 https://blog.naver.com/blue9954
+
+이 툴 사용방법입니다.
+https://blog.naver.com/blue9954/224272241615
 
