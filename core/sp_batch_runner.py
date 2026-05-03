@@ -128,7 +128,7 @@ def _dict_to_info(d: dict) -> SPPFileInfo:
 def _thumb_path_for(info: SPPFileInfo) -> Path:
     thumb_dir = info.spp_path.parent / "thumbnail"
     thumb_dir.mkdir(exist_ok=True)
-    return thumb_dir / f"{info.stem}_preview.png"
+    return thumb_dir / f"{info.stem}.spp_preview.png"
 
 
 def _render_from_textures(
@@ -284,6 +284,8 @@ class SPBatchRunner(QThread):
         sp_paths:     SPToolPaths | None,
         cfg:          AppConfig,
         changed_only: bool = True,
+        save_project: bool = True,
+        capture_wait: float | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -291,6 +293,8 @@ class SPBatchRunner(QThread):
         self._sp_paths     = sp_paths
         self._cfg          = cfg
         self._changed_only = changed_only
+        self._save_project = save_project
+        self._capture_wait = capture_wait
         self._cancel       = False
 
     def cancel(self) -> None:
@@ -378,7 +382,7 @@ class SPBatchRunner(QThread):
             n_phase2 = len(failed_items)
             # SP 시작(~60s) + 구버전 프로젝트 변환·로딩(~60s) + 뷰포트 렌더링(~30s)
             # 최소 90초 보장 — 짧으면 뷰포트 미완성 상태에서 저장되어 썸네일이 공백이 됨
-            load_wait       = max(90, self._cfg.render_timeout)
+            load_wait       = float(self._capture_wait) if self._capture_wait is not None else max(90, self._cfg.render_timeout)
             validate_images = getattr(self._cfg, "validate_images", True)
 
             for seq, (i, r) in enumerate(failed_items):
@@ -400,6 +404,9 @@ class SPBatchRunner(QThread):
                     resolution     = self._cfg.thumbnail_resolution,
                     window_timeout = 120,
                     load_wait      = float(load_wait),
+                    dialog_dismiss_secs = 1.0 if not self._save_project else 10,
+                    save_project   = self._save_project,
+                    project_title_timeout = 3.0 if not self._save_project else 120,
                 )
 
                 if not saved:

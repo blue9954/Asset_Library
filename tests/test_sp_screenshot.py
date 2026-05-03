@@ -402,3 +402,40 @@ class TestOpenAndSave:
             open_and_save_spp(sp_app_path=fake_sp, spp_path=spp, load_wait=0)
 
         assert len(ctrl_s_calls) >= 1
+
+    def test_save_project_false_skips_save_and_graceful_close(self, tmp_path):
+        fake_sp = tmp_path / "sp.exe"
+        fake_sp.write_bytes(b"exe")
+        spp = tmp_path / "t.spp"
+        spp.write_bytes(b"spp")
+        out = tmp_path / "t_preview.png"
+        dummy_img = Image.new("RGB", (512, 512), color=(80, 120, 160))
+
+        with (
+            patch("subprocess.Popen") as mock_popen,
+            patch("core.sp_screenshot._wait_for_window", return_value=2001),
+            patch("core.sp_screenshot._enter_loop"),
+            patch("core.sp_screenshot._wait_with_dismiss", return_value=True),
+            patch("core.sp_screenshot._find_sp_window", return_value=2001),
+            patch("core.sp_screenshot._capture_center_square", return_value=dummy_img),
+            patch("core.sp_screenshot._ctrl_s") as mock_ctrl_s,
+            patch("core.sp_screenshot._alt_f4") as mock_alt_f4,
+            patch("time.sleep"),
+        ):
+            mock_proc = MagicMock()
+            mock_proc.pid = 5555
+            mock_proc.wait.return_value = 0
+            mock_popen.return_value = mock_proc
+
+            result = open_and_save_spp(
+                sp_app_path=fake_sp,
+                spp_path=spp,
+                out_path=out,
+                load_wait=0,
+                save_project=False,
+            )
+
+        assert result is True
+        assert out.exists()
+        mock_ctrl_s.assert_not_called()
+        mock_alt_f4.assert_not_called()

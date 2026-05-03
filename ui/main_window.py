@@ -1148,11 +1148,64 @@ class MainWindow(QMainWindow):
             return None
         return "2d" if radio_2d.isChecked() else "3d"
 
+    def _pick_capture_wait(self) -> float | None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("스크린샷 대기 시간")
+        dialog.setMinimumWidth(300)
+
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("파일을 연 뒤 스크린샷을 찍기 전까지 기다릴 시간을 선택하세요."))
+
+        options = [
+            ("3초", 3.0),
+            ("8초", 8.0),
+            ("15초", 15.0),
+            ("30초", 30.0),
+            ("1분", 60.0),
+            ("3분", 180.0),
+            ("5분", 300.0),
+        ]
+        radios: list[tuple[QRadioButton, float]] = []
+        for label, seconds in options:
+            radio = QRadioButton(label)
+            radio.setProperty("base_label", label)
+            radio.setProperty("seconds", seconds)
+            if seconds == 3.0:
+                radio.setChecked(True)
+            layout.addWidget(radio)
+            radios.append((radio, seconds))
+
+        def _refresh_radio_labels() -> None:
+            for radio, _seconds in radios:
+                base_label = str(radio.property("base_label"))
+                radio.setText(("✓ " if radio.isChecked() else "  ") + base_label)
+
+        for radio, _seconds in radios:
+            radio.toggled.connect(_refresh_radio_labels)
+        _refresh_radio_labels()
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+
+        for radio, seconds in radios:
+            if radio.isChecked():
+                return seconds
+        return 15.0
+
     def _start_batch(self, folder: Path | None = None) -> None:
         if self._mode == "ALL":
             self._start_all_batch()
             return
-        if self._mode not in ("SD", "PSD", "JPG", "FBX", "HIP") and not self._check_capture_progs_before_batch():
+        if self._mode not in ("SD", "BLENDER", "PSD", "JPG", "FBX", "HIP") and not self._check_capture_progs_before_batch():
             return
         if self._mode == "SP":
             self._start_sp_batch(folder)
@@ -1190,12 +1243,20 @@ class MainWindow(QMainWindow):
         """ALL 모드: self._infos의 파일 타입별로 각 배치 러너를 순차 실행합니다."""
         from collections import defaultdict
 
-        if not self._check_capture_progs_before_batch():
-            return
-
         by_type: dict[str, list] = defaultdict(list)
         for info in self._infos:
             by_type[info.file_type].append(info)
+
+        screenshot_types = ("SPP", "FBX", "HIP")
+        needs_screenshot = any(t in by_type for t in screenshot_types)
+        if needs_screenshot and not self._check_capture_progs_before_batch():
+            return
+
+        capture_wait = None
+        if needs_screenshot:
+            capture_wait = self._pick_capture_wait()
+            if capture_wait is None:
+                return
 
         blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
         houdini_exe = find_houdini(getattr(self._cfg, "houdini_path", ""))
@@ -1234,7 +1295,9 @@ class MainWindow(QMainWindow):
 
         if "SPP" in by_type and self._sp_paths and self._sp_paths.has_app():
             runner = SPBatchRunner(by_type["SPP"], self._sp_paths, self._cfg,
-                                   changed_only=self._cfg.changed_only, parent=self)
+                                   changed_only=self._cfg.changed_only,
+                                   save_project=False,
+                                   capture_wait=capture_wait, parent=self)
             s = _run_runner(by_type["SPP"], runner, self._on_sp_file_done)
             if s is not None:
                 summaries["SPP"] = s
@@ -1246,8 +1309,8 @@ class MainWindow(QMainWindow):
             if s is not None:
                 summaries["SBS"] = s
 
-        if "BLEND" in by_type and blender_exe and blender_exe.exists():
-            runner = BlendBatchRunner(by_type["BLEND"], blender_exe, self._cfg,
+        if "BLEND" in by_type:
+            runner = BlendBatchRunner(by_type["BLEND"], None, self._cfg,
                                       changed_only=self._cfg.changed_only, parent=self)
             s = _run_runner(by_type["BLEND"], runner, self._on_blend_file_done)
             if s is not None:
@@ -1269,14 +1332,16 @@ class MainWindow(QMainWindow):
 
         if "FBX" in by_type and blender_exe and blender_exe.exists():
             runner = FBXThumbnailWorker(by_type["FBX"], blender_exe, self._cfg,
-                                        changed_only=self._cfg.changed_only, parent=self)
+                                        changed_only=self._cfg.changed_only,
+                                        capture_wait=capture_wait, parent=self)
             s = _run_runner(by_type["FBX"], runner, self._on_fbx_file_done)
             if s is not None:
                 summaries["FBX"] = s
 
         if "HIP" in by_type and houdini_exe and houdini_exe.exists():
             runner = HIPThumbnailWorker(by_type["HIP"], houdini_exe, self._cfg,
-                                        changed_only=self._cfg.changed_only, parent=self)
+                                        changed_only=self._cfg.changed_only,
+                                        capture_wait=capture_wait, parent=self)
             s = _run_runner(by_type["HIP"], runner, self._on_hip_file_done)
             if s is not None:
                 summaries["HIP"] = s
@@ -1371,6 +1436,9 @@ class MainWindow(QMainWindow):
         # 체크된 카드가 있으면 선택 파일만 처리 (재스캔 없음, 해시 무관 강제 실행)
         checked = self._grid.get_checked_infos()
         if checked:
+            capture_wait = self._pick_capture_wait()
+            if capture_wait is None:
+                return
             if not self._sp_paths or not self._sp_paths.has_app():
                 answer = QMessageBox.warning(
                     self, "Substance Painter 없음",
@@ -1386,7 +1454,8 @@ class MainWindow(QMainWindow):
             self._progress = ProgressDialog(len(checked), self)
             self._runner   = SPBatchRunner(
                 checked, self._sp_paths, self._cfg,
-                changed_only=False, parent=self,
+                changed_only=False, save_project=False,
+                capture_wait=capture_wait, parent=self,
             )
             self._runner.progress_updated.connect(self._progress.on_progress)
             self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1438,10 +1507,15 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
+        capture_wait = self._pick_capture_wait()
+        if capture_wait is None:
+            return
+
         self._progress = ProgressDialog(len(targets), self)
         self._runner   = SPBatchRunner(
             self._infos, self._sp_paths, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
+            changed_only=self._cfg.changed_only,
+            save_project=False, capture_wait=capture_wait, parent=self,
         )
         self._runner.progress_updated.connect(self._progress.on_progress)
         self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1637,9 +1711,13 @@ class MainWindow(QMainWindow):
 
         checked = self._grid.get_checked_infos()
         if checked:
+            capture_wait = self._pick_capture_wait()
+            if capture_wait is None:
+                return
             self._progress = ProgressDialog(len(checked), self)
             self._runner   = FBXThumbnailWorker(
-                checked, blender_exe, self._cfg, changed_only=False, parent=self,
+                checked, blender_exe, self._cfg,
+                changed_only=False, capture_wait=capture_wait, parent=self,
             )
             self._runner.progress_updated.connect(self._progress.on_progress)
             self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1676,10 +1754,15 @@ class MainWindow(QMainWindow):
             )
             return
 
+        capture_wait = self._pick_capture_wait()
+        if capture_wait is None:
+            return
+
         self._progress = ProgressDialog(len(targets), self)
         self._runner   = FBXThumbnailWorker(
             self._infos, blender_exe, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
+            changed_only=self._cfg.changed_only,
+            capture_wait=capture_wait, parent=self,
         )
         self._runner.progress_updated.connect(self._progress.on_progress)
         self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1728,9 +1811,13 @@ class MainWindow(QMainWindow):
 
         checked = self._grid.get_checked_infos()
         if checked:
+            capture_wait = self._pick_capture_wait()
+            if capture_wait is None:
+                return
             self._progress = ProgressDialog(len(checked), self)
             self._runner   = HIPThumbnailWorker(
-                checked, houdini_exe, self._cfg, changed_only=False, parent=self,
+                checked, houdini_exe, self._cfg,
+                changed_only=False, capture_wait=capture_wait, parent=self,
             )
             self._runner.progress_updated.connect(self._progress.on_progress)
             self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1767,10 +1854,15 @@ class MainWindow(QMainWindow):
             )
             return
 
+        capture_wait = self._pick_capture_wait()
+        if capture_wait is None:
+            return
+
         self._progress = ProgressDialog(len(targets), self)
         self._runner   = HIPThumbnailWorker(
             self._infos, houdini_exe, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
+            changed_only=self._cfg.changed_only,
+            capture_wait=capture_wait, parent=self,
         )
         self._runner.progress_updated.connect(self._progress.on_progress)
         self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -2027,6 +2119,8 @@ class MainWindow(QMainWindow):
                     self._last_clicked_info = updated
                 self._grid.refresh_card(updated)
 
+            if self._mode == "ALL":
+                self._refresh()
             if checked:
                 self._grid.clear_checks()
             label = "해시/썸네일" if self._mode in ("SP", "BLENDER", "PSD", "JPG", "FBX", "HIP") else "해시"
@@ -2218,7 +2312,9 @@ class MainWindow(QMainWindow):
     def _refresh(self) -> None:
         root = self._current_root or self._workspace
         if root:
-            if self._mode == "SP":
+            if self._mode == "ALL":
+                self._scan_all_and_display(root)
+            elif self._mode == "SP":
                 self._scan_and_display_sp(root)
             elif self._mode == "BLENDER":
                 self._scan_and_display_blender(root)

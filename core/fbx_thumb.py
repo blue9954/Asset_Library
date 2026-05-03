@@ -28,6 +28,7 @@ from PIL import Image, ImageGrab, ImageStat
 
 # ── 경로 상수 ─────────────────────────────────────────────────────────────────
 _SCRIPT_PATH = Path(__file__).parent.parent / "Blender" / "fbx_thumb_script.py"
+_RENDER_SCRIPT_PATH = Path(__file__).parent.parent / "Blender" / "fbx_render_script.py"
 
 # ── Blender 창 타이틀 키워드 ──────────────────────────────────────────────────
 _BLENDER_KEYWORDS = ("Blender",)
@@ -196,6 +197,63 @@ def _kill_proc(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
+def _generate_thumbnail_headless(
+    fbx_path: Path,
+    output_path: Path,
+    blender_exe: Path,
+    resolution: int,
+    timeout: float,
+) -> bool:
+    """Render the FBX thumbnail directly in Blender background mode."""
+    if not blender_exe.exists() or not fbx_path.exists() or not _RENDER_SCRIPT_PATH.exists():
+        return False
+
+    tmp_output = output_path.with_name(f".{output_path.stem}.tmp{output_path.suffix}")
+    tmp_output.unlink(missing_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        str(blender_exe),
+        "--background",
+        "--factory-startup",
+        "--python",
+        str(_RENDER_SCRIPT_PATH),
+        "--",
+        str(fbx_path),
+        str(tmp_output),
+        str(int(resolution)),
+    ]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=max(10.0, float(timeout)),
+            shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        tmp_output.unlink(missing_ok=True)
+        return False
+
+    if result.returncode != 0 or not tmp_output.exists():
+        tmp_output.unlink(missing_ok=True)
+        return False
+
+    try:
+        with Image.open(tmp_output) as img:
+            img.load()
+            if _is_blank(img):
+                tmp_output.unlink(missing_ok=True)
+                return False
+    except Exception:
+        tmp_output.unlink(missing_ok=True)
+        return False
+
+    tmp_output.replace(output_path)
+    return output_path.exists()
+
+
 # ── 공개 API ──────────────────────────────────────────────────────────────────
 
 def generate_thumbnail(
@@ -212,11 +270,21 @@ def generate_thumbnail(
     순서: ESC ×10 → 스크린샷 A → Frame All(Home) → 스크린샷 B → 종료
     스크린샷 B 를 썸네일로 사용하며, B 가 blank 이면 A 로 폴백합니다.
     """
-    if sys.platform != "win32":
-        return False
     if not blender_exe.exists():
         return False
     if not fbx_path.exists():
+        return False
+
+    if _generate_thumbnail_headless(
+        fbx_path=fbx_path,
+        output_path=output_path,
+        blender_exe=blender_exe,
+        resolution=resolution,
+        timeout=window_timeout,
+    ):
+        return True
+
+    if sys.platform != "win32":
         return False
     if not _SCRIPT_PATH.exists():
         return False
@@ -258,13 +326,15 @@ def generate_thumbnail(
         time.sleep(0.3)
 
         # ④ FBX import 완료 대기 (fbx_thumb_script.py 신호)
-        _wait_for_signal(signal_path, timeout=load_wait)
+        _wait_for_signal(signal_path, timeout=window_timeout)
 
         # import 실패(ASCII FBX 등) 감지 → 스크린샷 없이 종료
         if signal_path.exists():
             status = signal_path.read_text(encoding="utf-8").strip()
             if status == "FAIL":
                 return False
+
+        time.sleep(load_wait)
 
         hwnd = _find_blender_window(pid) or hwnd
         _user32.SetForegroundWindow(hwnd)

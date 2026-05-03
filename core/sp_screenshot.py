@@ -242,9 +242,20 @@ def _capture_center_square(hwnd: int, resolution: int) -> Image.Image | None:
     return square.resize((resolution, resolution), Image.LANCZOS)
 
 
-def _kill_proc(proc: subprocess.Popen) -> None:
+def _kill_proc(proc: subprocess.Popen, graceful_timeout: float = 15) -> None:
+    if graceful_timeout <= 0:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return
+
     try:
-        proc.wait(timeout=15)
+        proc.wait(timeout=graceful_timeout)
     except subprocess.TimeoutExpired:
         proc.terminate()
         try:
@@ -287,6 +298,8 @@ def open_and_save_spp(
     window_timeout: float = 120,
     load_wait: float = 60,
     dialog_dismiss_secs: float = 10,
+    save_project: bool = True,
+    project_title_timeout: float = 120,
 ) -> bool:
     """
     SP에서 SPP 파일을 열고, 렌더링 대기 후 스크린샷을 찍고 Ctrl+S 로 저장한 뒤 닫습니다.
@@ -344,7 +357,7 @@ def open_and_save_spp(
         _user32.ShowWindow(hwnd, SW_MAXIMIZE)
 
         # ④ 파일명이 창 제목에 나타날 때까지 팝업 처리하면서 대기
-        _wait_with_dismiss(hwnd_sp=hwnd, seconds=120, keyword=spp_path.stem)
+        _wait_with_dismiss(hwnd_sp=hwnd, seconds=project_title_timeout, keyword=spp_path.stem)
 
         # ⑤ 뷰포트 렌더링 대기 (팝업 처리 지속)
         _wait_with_dismiss(hwnd_sp=hwnd, seconds=load_wait)
@@ -372,6 +385,9 @@ def open_and_save_spp(
                 img.save(str(out_path))
 
         # ⑦ Ctrl+S 로 저장 (ZIP 내 thumbnail.png 갱신)
+        if not save_project:
+            return out_path is None or out_path.exists()
+
         _ctrl_s(hwnd)
         time.sleep(0.5)
 
@@ -388,9 +404,9 @@ def open_and_save_spp(
         # ⑨ SP 종료 (Alt+F4 → 닫기 팝업 처리)
         try:
             h = _find_sp_window(sp_pid=sp_pid)
-            if h:
+            if h and save_project:
                 _alt_f4(h)
                 _wait_with_dismiss(hwnd_sp=h, seconds=8)
         except Exception:
             pass
-        _kill_proc(proc)
+        _kill_proc(proc, graceful_timeout=15 if save_project else 0)

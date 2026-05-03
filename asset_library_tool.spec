@@ -15,6 +15,8 @@ a = Analysis(
         ('Blender/Render_Sphere.blend',     'Blender'),
         ('Blender/render_sphere_script.py', 'Blender'),
         ('Blender/blend_thumb_script.py',   'Blender'),
+        ('Blender/fbx_render_script.py',    'Blender'),
+        ('Blender/fbx_thumb_script.py',     'Blender'),
         # SD Python API 내보내기 스크립트 (외부 프로세스용)
         ('sd_export_textures.py', '.'),
     ],

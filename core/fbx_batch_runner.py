@@ -103,6 +103,7 @@ class FBXThumbnailWorker(QThread):
         blender_exe:  Path | None,
         cfg:          AppConfig,
         changed_only: bool = True,
+        capture_wait: float | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -110,6 +111,7 @@ class FBXThumbnailWorker(QThread):
         self._blender_exe  = blender_exe
         self._cfg          = cfg
         self._changed_only = changed_only
+        self._capture_wait = capture_wait
         self._cancelled    = False
 
     def cancel(self) -> None:
@@ -172,7 +174,7 @@ class FBXThumbnailWorker(QThread):
             output_path = thumb_path,
             blender_exe = self._blender_exe,
             resolution  = self._cfg.thumbnail_resolution,
-            load_wait   = float(getattr(self._cfg, "blend_load_wait", 30)),
+            load_wait   = float(self._capture_wait) if self._capture_wait is not None else float(getattr(self._cfg, "blend_load_wait", 30)),
         )
 
         if not ok:

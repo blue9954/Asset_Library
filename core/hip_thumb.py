@@ -91,7 +91,7 @@ def _wait_for_window(pid: int, timeout: float = 90.0) -> int | None:
         hwnd = _find_houdini_window(pid)
         if hwnd:
             return hwnd
-        time.sleep(1.0)
+        time.sleep(0.25)
     return None
 
 
@@ -100,7 +100,7 @@ def _wait_for_signal(signal_path: Path, timeout: float) -> bool:
     while time.perf_counter() - t0 < timeout:
         if signal_path.exists():
             return True
-        time.sleep(0.5)
+        time.sleep(0.2)
     return False
 
 
@@ -109,21 +109,21 @@ def _wait_for_signal(signal_path: Path, timeout: float) -> bool:
 def _send_esc(count: int) -> None:
     for _ in range(count):
         _user32.keybd_event(VK_ESCAPE, 0, 0, 0)
-        time.sleep(0.05)
+        time.sleep(0.03)
         _user32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.08)
+        time.sleep(0.04)
 
 
 def _send_ctrl_b() -> None:
     """Ctrl+B — Houdini Maximize Pane (뷰포트 패널 최대화/복원 토글)."""
     _user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    time.sleep(0.05)
+    time.sleep(0.03)
     _user32.keybd_event(VK_B, 0, 0, 0)
-    time.sleep(0.05)
+    time.sleep(0.03)
     _user32.keybd_event(VK_B, 0, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.05)
+    time.sleep(0.03)
     _user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.1)
+    time.sleep(0.05)
 
 
 # ── 마우스 ────────────────────────────────────────────────────────────────────
@@ -140,11 +140,11 @@ def _window_center(hwnd: int) -> tuple[int, int] | None:
 
 def _mouse_move_click(x: int, y: int) -> None:
     _user32.SetCursorPos(x, y)
-    time.sleep(0.15)
-    _user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     time.sleep(0.05)
+    _user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.03)
     _user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    time.sleep(0.1)
+    time.sleep(0.05)
 
 
 # ── 스크린샷 ──────────────────────────────────────────────────────────────────
@@ -182,14 +182,17 @@ def _capture_pane(hwnd: int, resolution: int) -> Image.Image | None:
 # ── 프로세스 종료 ─────────────────────────────────────────────────────────────
 
 def _kill_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
         proc.terminate()
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            pass
 
 
 # ── 공개 API ──────────────────────────────────────────────────────────────────
@@ -237,6 +240,48 @@ def generate_thumbnail(
         return False
 
     try:
+        hwnd = _wait_for_window(proc.pid, timeout=window_timeout)
+        if not hwnd:
+            return False
+
+        _user32.SetForegroundWindow(hwnd)
+        time.sleep(0.15)
+        _send_esc(4)
+        time.sleep(0.1)
+
+        signal_seen = _wait_for_signal(
+            signal_path,
+            timeout=max(0.0, min(float(load_wait), float(window_timeout))),
+        )
+        if signal_seen and signal_path.exists():
+            status = signal_path.read_text(encoding="utf-8").strip()
+            if status == "FAIL":
+                return False
+
+        if signal_seen:
+            time.sleep(load_wait)
+
+        hwnd = _find_houdini_window(proc.pid) or hwnd
+        _user32.SetForegroundWindow(hwnd)
+        time.sleep(0.15)
+
+        center = _window_center(hwnd)
+        if center:
+            _mouse_move_click(center[0], center[1])
+            time.sleep(0.1)
+
+        _send_ctrl_b()
+        time.sleep(0.2)
+
+        hwnd = _find_houdini_window(proc.pid) or hwnd
+        img = _capture_pane(hwnd, resolution)
+        if img is None:
+            return False
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(str(output_path))
+        return output_path.exists()
+
         # ① Houdini 창 대기
         hwnd = _wait_for_window(proc.pid, timeout=window_timeout)
         if not hwnd:
@@ -249,13 +294,15 @@ def generate_thumbnail(
         time.sleep(0.3)
 
         # ③ 씬 로드 + Frame All 완료 대기
-        _wait_for_signal(signal_path, timeout=load_wait)
+        _wait_for_signal(signal_path, timeout=window_timeout)
 
         # 씬 로드 실패 감지 → 썸네일 미생성
         if signal_path.exists():
             status = signal_path.read_text(encoding="utf-8").strip()
             if status == "FAIL":
                 return False
+
+        time.sleep(load_wait)
 
         hwnd = _find_houdini_window(proc.pid) or hwnd
         _user32.SetForegroundWindow(hwnd)

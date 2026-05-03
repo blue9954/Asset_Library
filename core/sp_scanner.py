@@ -85,8 +85,17 @@ def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
 
 
 def _thumbnail_path(spp_path: Path) -> Path | None:
-    candidate = _thumb_dir(spp_path) / f"{spp_path.stem}_preview.png"
-    return candidate if candidate.exists() else None
+    thumb_dir = _thumb_dir(spp_path)
+    candidate = thumb_dir / f"{spp_path.stem}.spp_preview.png"
+    if candidate.exists():
+        return candidate
+
+    legacy = thumb_dir / f"{spp_path.stem}_preview.png"
+    has_same_stem_sbs = (spp_path.with_suffix(".sbs").exists()
+                         or spp_path.with_suffix(".sbsar").exists())
+    if legacy.exists() and not has_same_stem_sbs:
+        return legacy
+    return None
 
 
 def _process_one(spp_path: Path) -> SPPFileInfo | None:
@@ -102,7 +111,7 @@ def _process_one(spp_path: Path) -> SPPFileInfo | None:
         return SPPFileInfo(
             spp_path       = spp_path,
             thumbnail_path = _thumbnail_path(spp_path),
-            hash_path      = _thumb_dir(spp_path) / f"{spp_path.stem}.sha256",
+            hash_path      = _thumb_dir(spp_path) / f"{spp_path.stem}.spp.sha256",
             textures_dir   = _find_textures_dir(spp_path),
             file_size      = stat.st_size,
             modified_at    = datetime.fromtimestamp(stat.st_mtime),
