@@ -63,3 +63,30 @@ def test_sp_batch_writes_extension_specific_preview(tmp_path):
     assert _thumb_path_for(info) == tmp_path / "thumbnail" / "Rock.spp_preview.png"
 from datetime import datetime
 
+
+def test_spp_scanner_does_not_attach_shared_textures_folder(tmp_path):
+    from core.sp_scanner import scan_spp_files
+
+    (tmp_path / "Shared.spp").write_bytes(b"SPP")
+    textures = tmp_path / "Textures"
+    textures.mkdir()
+    (textures / "Muddy_BaseColor.png").write_bytes(b"PNG")
+
+    infos = scan_spp_files(tmp_path)
+
+    assert len(infos) == 1
+    assert infos[0].textures_dir is None
+
+
+def test_spp_scanner_uses_stem_specific_textures_folder(tmp_path):
+    from core.sp_scanner import scan_spp_files
+
+    (tmp_path / "Rock.spp").write_bytes(b"SPP")
+    textures = tmp_path / "Rock_textures"
+    textures.mkdir()
+    (textures / "Rock_BaseColor.png").write_bytes(b"PNG")
+
+    infos = scan_spp_files(tmp_path)
+
+    assert len(infos) == 1
+    assert infos[0].textures_dir == textures

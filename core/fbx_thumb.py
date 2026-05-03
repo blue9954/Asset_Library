@@ -275,15 +275,6 @@ def generate_thumbnail(
     if not fbx_path.exists():
         return False
 
-    if _generate_thumbnail_headless(
-        fbx_path=fbx_path,
-        output_path=output_path,
-        blender_exe=blender_exe,
-        resolution=resolution,
-        timeout=window_timeout,
-    ):
-        return True
-
     if sys.platform != "win32":
         return False
     if not _SCRIPT_PATH.exists():
@@ -334,32 +325,28 @@ def generate_thumbnail(
             if status == "FAIL":
                 return False
 
-        time.sleep(load_wait)
-
         hwnd = _find_blender_window(pid) or hwnd
         _user32.SetForegroundWindow(hwnd)
         time.sleep(0.5)
 
         # ⑤ 스크린샷 A — Frame All 전 (폴백용)
-        shot_a = _capture_viewport(hwnd, resolution)
-
         # ⑥ 뷰포트 중앙에 마우스 이동 + 클릭 (포커스 확보)
+        # Focus the viewport before sending Home so Blender frames the imported FBX.
         center = _viewport_center(hwnd)
         if center:
             _mouse_move_click(center[0], center[1])
-            time.sleep(0.2)
 
         # ⑦ Home 키 → Frame All (View All)
+        # Home = Frame All / View All in the 3D viewport.
         _send_home()
         time.sleep(1.5)
 
         # ⑧ 스크린샷 B — Frame All 후 (실제 썸네일)
         hwnd  = _find_blender_window(pid) or hwnd
-        shot_b = _capture_viewport(hwnd, resolution)
+        img = _capture_viewport(hwnd, resolution)
 
         # ⑨ 최적 이미지 선택
-        img = shot_b if (shot_b is not None and not _is_blank(shot_b)) else shot_a
-        if img is None:
+        if img is None or _is_blank(img):
             return False
 
         output_path.parent.mkdir(parents=True, exist_ok=True)

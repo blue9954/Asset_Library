@@ -15,24 +15,21 @@ from pathlib import Path
 from .scanner import DEFAULT_EXCLUDE_DIRS, _migrate_to_thumb_dir, _thumb_dir
 from .spp_extractor import get_texture_set_names
 
-# Textures/ 폴더 후보 이름 (우선순위 순)
-_TEXTURES_DIR_NAMES = ("Textures", "textures", "Exports", "exports", "Export", "export")
+# SPP별 텍스처 폴더 후보 이름.
+_STEM_TEXTURE_DIR_SUFFIXES = ("_textures", "_Textures", " textures", " Textures")
 
 # ZIP 파싱 병렬 스레드 수 (I/O 바운드이므로 CPU 수 이상 유효)
 _MAX_WORKERS = 16
 
 
 def _find_textures_dir(spp_path: Path) -> Path | None:
-    """SPP 옆에 있는 텍스처 폴더를 탐색합니다."""
+    """SPP에 명확히 대응하는 텍스처 폴더만 탐색합니다."""
     parent = spp_path.parent
-    for name in _TEXTURES_DIR_NAMES:
-        d = parent / name
+
+    for suffix in _STEM_TEXTURE_DIR_SUFFIXES:
+        d = parent / f"{spp_path.stem}{suffix}"
         if d.is_dir():
             return d
-
-    stem_dir = parent / f"{spp_path.stem}_textures"
-    if stem_dir.is_dir():
-        return stem_dir
 
     return None
 
