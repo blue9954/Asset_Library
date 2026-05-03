@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import time
 import traceback
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -20,20 +21,27 @@ from typing import Callable
 from PySide6.QtCore import QThread, Signal
 
 from .blender_finder import find_blender
+from .blender_renderer import collect_pbr_textures
 from .config import AppConfig, get_default_hdr, get_sphere_obj
 from .cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
 from .hasher import SBSFileInfo, save_hash
 from .renderer import (
     RendererError,
+    export_basecolor_thumbnail,
     export_all_textures,
+    export_preview_textures,
     find_basecolor_in_folder,
     make_thumbnail_from_texture,
     render_thumbnail,
     thumbnail_path_for,
 )
 from .sd_finder import SDToolPaths
-from .sd_python_exporter import export_via_sd
 from .updater import UpdaterError, upgrade_sbs
+
+
+_TEXTURE_EXPORT_POLL_SECONDS = 10
+_TEXTURE_EXPORT_MAX_WAIT_SECONDS = 300
+_REQUIRED_PREVIEW_CHANNELS = ("basecolor",)
 
 
 # ──────────────────────────────────────────────────
@@ -93,7 +101,7 @@ def _process_one(args: tuple) -> FileResult:
     pickling 가능하도록 최상위에 정의합니다.
     """
     import time
-    (info_dict, sd_paths_dict, cfg_dict) = args
+    (info_dict, sd_paths_dict, cfg_dict, thumbnail_mode) = args
 
     # dict → 객체 복원
     from .scanner import SBSFileInfo as _SBSFileInfo
@@ -114,7 +122,7 @@ def _process_one(args: tuple) -> FileResult:
 
     t0 = time.monotonic()
     try:
-        result = _run_pipeline(info, sd, cfg)
+        result = _run_pipeline(info, sd, cfg, thumbnail_mode)
     except Exception as exc:
         result = FileResult(
             info=info,
@@ -144,6 +152,34 @@ class _CFG:
             setattr(self, k, v)
 
 
+def _missing_preview_texture_channels(textures_dir: Path) -> list[str]:
+    """Return PBR channels that are still missing from the preview texture set."""
+    textures = collect_pbr_textures(textures_dir)
+    missing: list[str] = []
+    for channel in _REQUIRED_PREVIEW_CHANNELS:
+        path = getattr(textures, channel)
+        if path is None or not path.exists() or path.stat().st_size <= 0:
+            missing.append(channel)
+    return missing
+
+
+def _wait_for_preview_textures(
+    textures_dir: Path,
+    max_wait: int = _TEXTURE_EXPORT_MAX_WAIT_SECONDS,
+    interval: int = _TEXTURE_EXPORT_POLL_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[bool, list[str], int]:
+    """Poll every interval seconds until all preview textures exist."""
+    waited = 0
+    missing = _missing_preview_texture_channels(textures_dir)
+    while missing and waited < max_wait:
+        step = min(interval, max_wait - waited)
+        sleep(step)
+        waited += step
+        missing = _missing_preview_texture_channels(textures_dir)
+    return (not missing, missing, waited)
+
+
 def _export_preview(
     sbs_path: Path,
     sbsar_path: Path,
@@ -151,7 +187,7 @@ def _export_preview(
     sd: _SD,
     cfg: _CFG,
     resolution: int | None = None,
-) -> None:
+) -> bool:
     """
     SBS 파일의 모든 출력 텍스처를 textures_dir 에 export합니다.
 
@@ -163,20 +199,23 @@ def _export_preview(
       2. sbsrender + 컴파일된 SBSAR — export_all_textures() 사용
          (우클릭 내보내기와 동일한 코드 경로)
     """
-    resolution = resolution if resolution is not None else getattr(cfg, "thumbnail_resolution", 512)
-    timeout    = getattr(cfg, "render_timeout", 120)
+    resolution = 512 if resolution is None else resolution
+    timeout    = max(getattr(cfg, "render_timeout", 120), _TEXTURE_EXPORT_MAX_WAIT_SECONDS)
 
     # 1. SD Python SDK (SD 번들 Python 사용, 구형 SBS 완전 호환)
-    if sd.sd_app.exists():
-        exported = export_via_sd(
-            sd_app     = sd.sd_app,
-            sbs_path   = sbs_path,
-            output_dir = textures_dir,
-            resolution = resolution,
-            timeout    = timeout,
+    try:
+        exported = export_preview_textures(
+            sd.sbsrender,
+            sbsar_path,
+            sbs_path,
+            timeout=timeout,
         )
         if exported:
-            return
+            ready, _missing, _waited = _wait_for_preview_textures(textures_dir)
+            if ready:
+                return True
+    except (RendererError, Exception):
+        pass
 
     # 2. sbsrender + SBSAR (우클릭 내보내기와 동일한 방식)
     try:
@@ -190,39 +229,11 @@ def _export_preview(
     except (RendererError, Exception):
         pass  # 텍스처 export 실패는 전체 파이프라인을 중단하지 않음
 
-
-def _try_sampler_screenshot(
-    sbsar_path: Path,
-    thumb_path: Path,
-    cfg: _CFG,
-    resolution: int,
-) -> bool:
-    """
-    3D Sampler로 SBSAR를 열고 스크린샷을 찍습니다.
-    Sampler가 설정되지 않았거나 실패하면 False를 반환합니다.
-    """
-    sampler_install = getattr(cfg, "sampler_install_path", "")
-    if not sampler_install:
-        return False
-    try:
-        from .sampler_finder import find_sampler_app
-        from .sampler_screenshot import capture_sbsar_thumbnail
-        sampler_app = find_sampler_app(sampler_install)
-        if not sampler_app or not sampler_app.exists():
-            return False
-        load_wait = float(getattr(cfg, "sampler_load_wait", 80))
-        return capture_sbsar_thumbnail(
-            sampler_app = sampler_app,
-            sbsar_path  = sbsar_path,
-            output_path = thumb_path,
-            resolution  = resolution,
-            load_wait   = load_wait,
-        )
-    except Exception:
-        return False
+    ready, _missing, _waited = _wait_for_preview_textures(textures_dir)
+    return ready
 
 
-def _run_pipeline(info: SBSFileInfo, sd: _SD, cfg: _CFG) -> FileResult:
+def _run_pipeline(info: SBSFileInfo, sd: _SD, cfg: _CFG, thumbnail_mode: str = "3d") -> FileResult:
     """업그레이드 → 컴파일 → 렌더링 → 검증 → 해시 저장"""
     import time
     t0 = time.monotonic()
@@ -244,13 +255,27 @@ def _run_pipeline(info: SBSFileInfo, sd: _SD, cfg: _CFG) -> FileResult:
     except CookerError as exc:
         return FileResult(info=info, status=FileStatus.FAILED_COOK, error_msg=str(exc))
 
-    # 출력 전 텍스처 해상도를 1024×1024로 고정
-    _thumb_res = 1024
+    # Blender preview textures and output are fixed at 512x512.
+    _thumb_res = 512
 
     thumb_path = thumbnail_path_for(info.sbs_path)
 
-    # 3. 3D Sampler 스크린샷 (설정된 경우 우선 시도)
-    if _try_sampler_screenshot(sbsar_path, thumb_path, cfg, _thumb_res):
+    if thumbnail_mode == "2d":
+        try:
+            export_basecolor_thumbnail(
+                sbsrender   = sd.sbsrender,
+                sbsar_path  = sbsar_path,
+                output_path = thumb_path,
+                resolution  = 512,
+                timeout     = getattr(cfg, "render_timeout", 10),
+            )
+        except RendererError as exc:
+            return FileResult(
+                info=info,
+                status=FileStatus.FAILED_RENDER,
+                error_msg=str(exc),
+                sbsar_path=sbsar_path,
+            )
         save_hash(info)
         return FileResult(
             info=info,
@@ -259,13 +284,33 @@ def _run_pipeline(info: SBSFileInfo, sd: _SD, cfg: _CFG) -> FileResult:
             sbsar_path=sbsar_path,
         )
 
-    # 4. preview 텍스처 export (sbsrender 폴백 경로용)
+    # 3. Export preview textures from the cooked SBSAR.
     textures_dir = info.sbs_path.parent / "Textures"
-    _export_preview(info.sbs_path, sbsar_path, textures_dir, sd, cfg,
-                    resolution=_thumb_res)
+    textures_ready = _export_preview(
+        info.sbs_path, sbsar_path, textures_dir, sd, cfg,
+        resolution=_thumb_res,
+    )
+    if not textures_ready:
+        missing = ", ".join(_missing_preview_texture_channels(textures_dir))
+        return FileResult(
+            info=info,
+            status=FileStatus.FAILED_RENDER,
+            error_msg=(
+                "텍스쳐 export 대기 300초 초과로 렌더를 스킵했습니다."
+                f" 누락 채널: {missing or 'unknown'}"
+            ),
+            sbsar_path=sbsar_path,
+        )
 
-    # 5. 썸네일 렌더링 (sbsrender + Blender 폴백)
+    # 4. Render the bundled Blender sphere scene with those textures.
     blender_exe = find_blender(getattr(cfg, "blender_path", ""))
+    if blender_exe is None or not blender_exe.exists():
+        return FileResult(
+            info=info,
+            status=FileStatus.FAILED_RENDER,
+            error_msg="Blender 실행 파일을 찾을 수 없어 SBS 썸네일을 렌더링할 수 없습니다.",
+            sbsar_path=sbsar_path,
+        )
     try:
         render_thumbnail(
             sbsrender    = sd.sbsrender,
@@ -334,6 +379,7 @@ class BatchRunner(QThread):
         sd_paths: SDToolPaths,
         cfg: AppConfig,
         changed_only: bool = True,
+        thumbnail_mode: str = "3d",
         parent=None,
     ):
         super().__init__(parent)
@@ -341,6 +387,7 @@ class BatchRunner(QThread):
         self._sd_paths     = sd_paths
         self._cfg          = cfg
         self._changed_only = changed_only
+        self._thumbnail_mode = thumbnail_mode
         self._cancel       = False
 
     def cancel(self) -> None:
@@ -382,7 +429,10 @@ class BatchRunner(QThread):
                 "hash_changed":   info.hash_changed,
             }
 
-        args_list = [(_info_to_dict(info), sd_dict, cfg_dict) for info in targets]
+        args_list = [
+            (_info_to_dict(info), sd_dict, cfg_dict, self._thumbnail_mode)
+            for info in targets
+        ]
 
         with multiprocessing.Pool(processes=pool_size) as pool:
             async_results = [pool.apply_async(_process_one, (args,)) for args in args_list]
@@ -394,7 +444,7 @@ class BatchRunner(QThread):
 
                 self.progress_updated.emit(i + 1, len(targets), info.sbs_path.name)
                 try:
-                    result: FileResult = ar.get(timeout=300)
+                    result: FileResult = ar.get(timeout=900)
                 except multiprocessing.TimeoutError:
                     result = FileResult(
                         info=info,

@@ -26,6 +26,7 @@ _PRIORITY_KEYWORDS = (
 )
 
 _RESOLUTION_LOG2: dict[int, int] = {256: 8, 512: 9, 1024: 10, 2048: 11, 4096: 12}
+_MIN_BASECOLOR_EXPORT_TIMEOUT = 180
 
 
 class RendererError(RuntimeError):
@@ -156,6 +157,77 @@ def find_basecolor_in_folder(folder: Path) -> Path | None:
 def make_thumbnail_from_texture(src: Path, output_path: Path, resolution: int) -> Path:
     """기존 텍스처 파일을 리사이즈해 썸네일로 저장합니다."""
     _save_as_thumbnail(src, output_path, resolution)
+    return output_path
+
+
+def export_basecolor_thumbnail(
+    sbsrender:   Path,
+    sbsar_path:  Path,
+    output_path: Path,
+    resolution:  int = 512,
+    timeout:     int = 120,
+) -> Path:
+    """
+    Export only the SBSAR baseColor-style output as a thumbnail.
+
+    This is the explicit 2D thumbnail path: it does not fall back to the 3D
+    render pipeline, and it leaves the previous thumbnail untouched on failure.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    timeout = max(timeout, _MIN_BASECOLOR_EXPORT_TIMEOUT)
+    with tempfile.TemporaryDirectory() as tmp:
+        render_dir = Path(tmp)
+        best: Path | None = None
+
+        for usage in _BASECOLOR_USAGES:
+            usage_dir = render_dir / usage
+            usage_dir.mkdir(exist_ok=True)
+            try:
+                _run_render(
+                    sbsrender,
+                    sbsar_path,
+                    usage_dir,
+                    resolution,
+                    timeout,
+                    usage=usage,
+                )
+            except RendererError:
+                continue
+            best = _pick_best_output(usage_dir)
+            if best is not None:
+                break
+
+        if best is None:
+            all_outputs_dir = render_dir / "all_outputs"
+            all_outputs_dir.mkdir(exist_ok=True)
+            try:
+                _run_render(
+                    sbsrender,
+                    sbsar_path,
+                    all_outputs_dir,
+                    resolution,
+                    timeout,
+                    force_size=True,
+                )
+            except RendererError:
+                pass
+            best = _pick_best_output(all_outputs_dir)
+
+        if best is None:
+            raise RendererError(
+                "basecolor 출력을 찾을 수 없어 2D 썸네일을 생성할 수 없습니다."
+            )
+
+        tmp_output = output_path.with_name(f".{output_path.stem}.tmp{output_path.suffix}")
+        try:
+            _save_as_thumbnail(best, tmp_output, resolution)
+            tmp_output.replace(output_path)
+        finally:
+            if tmp_output.exists():
+                try:
+                    tmp_output.unlink()
+                except OSError:
+                    pass
     return output_path
 
 

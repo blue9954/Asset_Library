@@ -11,7 +11,8 @@ from PIL import Image
 
 from core.renderer import (
     RendererError, _build_render_cmd, _pick_best_output, render_thumbnail,
-    thumbnail_path_for, export_preview_textures, _PREVIEW_RESOLUTION,
+    thumbnail_path_for, export_preview_textures, export_basecolor_thumbnail,
+    _PREVIEW_RESOLUTION,
 )
 
 
@@ -264,6 +265,107 @@ def test_render_thumbnail_textures_dir_none_uses_sbsrender(tmp_path):
             textures_dir = None,
         )
     assert output.exists()
+
+
+def test_export_basecolor_thumbnail_exports_512_and_uses_usage(tmp_path):
+    sbsar = tmp_path / "Mat.sbsar"
+    sbsar.write_bytes(b"fake")
+    output = tmp_path / "thumbnail" / "Mat_preview.png"
+
+    seen_usages: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_usages.append(cmd[cmd.index("--input-graph-output-usage") + 1])
+        idx = cmd.index("--output-path")
+        _make_real_png(Path(cmd[idx + 1]) / "Mat_BaseColor.png", 128)
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("subprocess.run", side_effect=fake_run):
+        result = export_basecolor_thumbnail(
+            sbsrender=Path("sbsrender.exe"),
+            sbsar_path=sbsar,
+            output_path=output,
+            resolution=512,
+        )
+
+    assert result == output
+    assert seen_usages == ["baseColor"]
+    with Image.open(output) as img:
+        assert img.size == (512, 512)
+
+
+def test_export_basecolor_thumbnail_uses_safe_timeout_floor(tmp_path):
+    sbsar = tmp_path / "Mat.sbsar"
+    sbsar.write_bytes(b"fake")
+    output = tmp_path / "thumbnail" / "Mat_preview.png"
+    seen_timeouts: list[int] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_timeouts.append(kwargs["timeout"])
+        idx = cmd.index("--output-path")
+        _make_real_png(Path(cmd[idx + 1]) / "Mat_BaseColor.png", 128)
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("subprocess.run", side_effect=fake_run):
+        export_basecolor_thumbnail(
+            sbsrender=Path("sbsrender.exe"),
+            sbsar_path=sbsar,
+            output_path=output,
+            resolution=512,
+            timeout=10,
+        )
+
+    assert seen_timeouts == [180]
+
+
+def test_export_basecolor_thumbnail_falls_back_to_forced_full_export(tmp_path):
+    sbsar = tmp_path / "Mat.sbsar"
+    sbsar.write_bytes(b"fake")
+    output = tmp_path / "thumbnail" / "Mat_preview.png"
+
+    commands: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        commands.append(cmd)
+        idx = cmd.index("--output-path")
+        render_dir = Path(cmd[idx + 1])
+        if "--input-graph-output-usage" not in cmd:
+            _make_real_png(render_dir / "Mat_BaseColor.png", 128)
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("subprocess.run", side_effect=fake_run):
+        export_basecolor_thumbnail(
+            sbsrender=Path("sbsrender.exe"),
+            sbsar_path=sbsar,
+            output_path=output,
+            resolution=512,
+        )
+
+    full_export_cmd = commands[-1]
+    assert "--input-graph-output-usage" not in full_export_cmd
+    assert "$outputsize@9,9" in " ".join(full_export_cmd)
+    with Image.open(output) as img:
+        assert img.size == (512, 512)
+
+
+def test_export_basecolor_thumbnail_keeps_existing_file_on_failure(tmp_path):
+    sbsar = tmp_path / "Mat.sbsar"
+    sbsar.write_bytes(b"fake")
+    output = tmp_path / "Mat_preview.png"
+    _make_real_png(output, 32)
+    before = output.read_bytes()
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
+        with pytest.raises(RendererError, match="basecolor"):
+            export_basecolor_thumbnail(
+                sbsrender=Path("sbsrender.exe"),
+                sbsar_path=sbsar,
+                output_path=output,
+                resolution=512,
+            )
+
+    assert output.read_bytes() == before
 
 
 def test_preview_resolution_is_512():

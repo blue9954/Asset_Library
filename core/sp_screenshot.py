@@ -202,7 +202,22 @@ def _capture_center_square(hwnd: int, resolution: int) -> Image.Image | None:
     전체 화면을 캡처한 뒤 화면 중심 기준 80% 영역을 정사각형으로 크롭합니다.
     HWND 기반 캡처 대신 전체 화면 캡처를 사용하여 안정성을 높입니다.
     """
-    shot = ImageGrab.grab()
+    rect = wt.RECT()
+    try:
+        _user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        got_rect = True
+    except Exception:
+        got_rect = False
+
+    bbox = None
+    if got_rect:
+        win_w = rect.right - rect.left
+        win_h = rect.bottom - rect.top
+        if win_w < 200 or win_h < 200:
+            return None
+        bbox = (rect.left, rect.top, rect.right, rect.bottom)
+
+    shot = ImageGrab.grab(bbox=bbox)
     w, h = shot.width, shot.height
     if w < 200 or h < 200:
         return None

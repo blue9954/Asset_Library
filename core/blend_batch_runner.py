@@ -102,7 +102,7 @@ class BlendBatchRunner(QThread):
     def __init__(
         self,
         infos:        list[BlenderFileInfo],
-        blender_exe:  Path,
+        blender_exe:  Path | None,
         cfg:          AppConfig,
         changed_only: bool = True,
         parent=None,
@@ -170,7 +170,7 @@ class BlendBatchRunner(QThread):
             return BlendFileResult(
                 info      = info,
                 status    = BlendFileStatus.FAILED,
-                error_msg = "Blender 창 미표시 또는 스크린샷 실패",
+                error_msg = "Windows Explorer 썸네일 추출 실패",
             )
 
         # 불량 이미지(흑/백/단색) 검사

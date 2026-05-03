@@ -1,223 +1,165 @@
-"""
-tests/test_batch_export.py — batch_runner._export_preview 단위 테스트
-
-우클릭 "모든 텍스쳐 내보내기" 방식(export_all_textures + SBSAR)이
-배치 파이프라인에 올바르게 적용되는지 검증합니다.
-"""
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import patch
 
-import pytest
-from PIL import Image
-
-from core.batch_runner import _export_preview, _SD, _CFG
+from core.batch_runner import _CFG, _SD, _export_preview, _wait_for_preview_textures
 
 
-# ──────────────────────────────────────────────────
-# 픽스처
-# ──────────────────────────────────────────────────
 def _make_sd(tmp_path: Path) -> _SD:
-    """테스트용 _SD 헬퍼 객체 생성."""
     install = tmp_path / "SD"
     install.mkdir()
-    py_dir = install / "Python"
-    py_dir.mkdir()
-    sd_app = install / "Adobe Substance 3D Designer.exe"
-    sd_app.touch()
-    (py_dir / "python.exe").touch()
-
     return _SD({
-        "sbsrender":   str(install / "sbsrender.exe"),
-        "sbscooker":   str(install / "sbscooker.exe"),
-        "sbsupdater":  str(install / "sbsupdater.exe"),
+        "sbsrender": str(install / "sbsrender.exe"),
+        "sbscooker": str(install / "sbscooker.exe"),
+        "sbsupdater": str(install / "sbsupdater.exe"),
         "sd_packages": str(install / "resources" / "packages"),
-        "sd_app":      str(sd_app),
+        "sd_app": str(install / "Adobe Substance 3D Designer.exe"),
     })
 
 
 def _make_cfg(**overrides) -> _CFG:
     defaults = {
-        "thumbnail_resolution": 512,
+        "thumbnail_resolution": 1024,
         "render_timeout": 120,
-        "sampler_install_path": "",
+        "sampler_install_path": "ignored-for-sbs-thumbnails",
     }
     defaults.update(overrides)
     return _CFG(defaults)
 
 
-def _make_real_png(path: Path, size: int = 16) -> Path:
-    import numpy as np
-    arr = np.random.randint(50, 200, (size, size, 3), dtype=np.uint8)
-    Image.fromarray(arr).save(str(path))
-    return path
-
-
-# ──────────────────────────────────────────────────
-# SD Python SDK 성공 시 export_all_textures 호출 안 함
-# ──────────────────────────────────────────────────
-def test_export_preview_sd_sdk_success_skips_sbsrender(tmp_path):
+def test_export_preview_uses_cooked_sbsar_for_512_preview_textures(tmp_path):
     sd = _make_sd(tmp_path)
-    cfg = _make_cfg()
+    cfg = _make_cfg(render_timeout=60)
     sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
     sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
     textures_dir = tmp_path / "Textures"
+    sbs_path.touch()
+    sbsar_path.touch()
 
-    exported_png = textures_dir / "Mat_BaseColor.png"
-
-    def fake_export_via_sd(**kwargs):
-        kwargs["output_dir"].mkdir(exist_ok=True)
-        _make_real_png(exported_png)
-        return [exported_png]
-
-    with patch("core.batch_runner.export_via_sd", side_effect=fake_export_via_sd) as mock_sdk, \
+    with patch("core.batch_runner.export_preview_textures", return_value=[textures_dir / "Mat_BaseColor.png"]) as mock_preview, \
+         patch("core.batch_runner._wait_for_preview_textures", return_value=(True, [], 0)) as mock_wait, \
          patch("core.batch_runner.export_all_textures") as mock_all:
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
+        result = _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg, resolution=512)
 
-    mock_sdk.assert_called_once()
+    assert result is True
+    mock_preview.assert_called_once_with(sd.sbsrender, sbsar_path, sbs_path, timeout=300)
+    mock_wait.assert_called_once_with(textures_dir)
     mock_all.assert_not_called()
 
 
-# ──────────────────────────────────────────────────
-# SD Python SDK 실패 → export_all_textures(SBSAR) 호출
-# ──────────────────────────────────────────────────
-def test_export_preview_falls_back_to_export_all_textures(tmp_path):
+def test_export_preview_falls_back_to_sbsar_full_export_at_512(tmp_path):
     sd = _make_sd(tmp_path)
-    cfg = _make_cfg()
+    cfg = _make_cfg(render_timeout=45)
     sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
     sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
     textures_dir = tmp_path / "Textures"
+    sbs_path.touch()
+    sbsar_path.touch()
 
-    with patch("core.batch_runner.export_via_sd", return_value=[]) as mock_sdk, \
-         patch("core.batch_runner.export_all_textures") as mock_all:
-        mock_all.return_value = [textures_dir / "Mat_basecolor.png"]
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
+    with patch("core.batch_runner.export_preview_textures", return_value=[]), \
+         patch("core.batch_runner._wait_for_preview_textures", return_value=(False, ["basecolor"], 300)), \
+         patch("core.batch_runner.export_all_textures", return_value=[]) as mock_all:
+        result = _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg, resolution=512)
 
-    mock_sdk.assert_called_once()
-    mock_all.assert_called_once()
+    assert result is False
+    mock_all.assert_called_once_with(
+        sbsrender=sd.sbsrender,
+        sbsar_path=sbsar_path,
+        output_dir=textures_dir,
+        resolution=512,
+        timeout=300,
+    )
 
 
-# ──────────────────────────────────────────────────
-# fallback은 SBSAR 경로를 사용해야 함 (SBS 아님)
-# ──────────────────────────────────────────────────
-def test_export_preview_fallback_uses_sbsar_not_sbs(tmp_path):
+def test_export_preview_defaults_to_512_even_when_config_resolution_differs(tmp_path):
     sd = _make_sd(tmp_path)
-    cfg = _make_cfg()
+    cfg = _make_cfg(thumbnail_resolution=2048)
     sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
     sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
     textures_dir = tmp_path / "Textures"
-
-    captured = {}
-
-    def fake_export_all(**kwargs):
-        captured["sbsar_path"] = kwargs["sbsar_path"]
-        captured["output_dir"] = kwargs["output_dir"]
-        return []
-
-    with patch("core.batch_runner.export_via_sd", return_value=[]), \
-         patch("core.batch_runner.export_all_textures", side_effect=fake_export_all):
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
-
-    assert captured["sbsar_path"] == sbsar_path, "fallback은 SBS가 아닌 SBSAR를 사용해야 함"
-    assert captured["output_dir"] == textures_dir
-
-
-# ──────────────────────────────────────────────────
-# fallback은 textures_dir (Textures/ 폴더)에 저장
-# ──────────────────────────────────────────────────
-def test_export_preview_output_goes_to_textures_dir(tmp_path):
-    sd = _make_sd(tmp_path)
-    cfg = _make_cfg()
-    sbs_path = tmp_path / "Mat.sbs"
     sbs_path.touch()
-    sbsar_path = tmp_path / "Mat.sbsar"
     sbsar_path.touch()
-    textures_dir = tmp_path / "Textures"
 
-    captured_dir = None
-
-    def fake_export_all(**kwargs):
-        nonlocal captured_dir
-        captured_dir = kwargs["output_dir"]
-        return []
-
-    with patch("core.batch_runner.export_via_sd", return_value=[]), \
-         patch("core.batch_runner.export_all_textures", side_effect=fake_export_all):
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
-
-    assert captured_dir == textures_dir
-
-
-# ──────────────────────────────────────────────────
-# 양쪽 모두 실패해도 예외 미전파 (파이프라인 계속)
-# ──────────────────────────────────────────────────
-def test_export_preview_no_exception_on_total_failure(tmp_path):
-    sd = _make_sd(tmp_path)
-    cfg = _make_cfg()
-    sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
-    sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
-    textures_dir = tmp_path / "Textures"
-
-    from core.renderer import RendererError
-
-    with patch("core.batch_runner.export_via_sd", return_value=[]), \
-         patch("core.batch_runner.export_all_textures", side_effect=RendererError("렌더 실패")):
-        # 예외가 전파되지 않아야 함
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
-
-
-# ──────────────────────────────────────────────────
-# SD app 없으면 SDK 건너뛰고 바로 sbsrender 폴백
-# ──────────────────────────────────────────────────
-def test_export_preview_no_sd_app_skips_sdk(tmp_path):
-    sd = _make_sd(tmp_path)
-    # sd_app을 존재하지 않는 경로로 덮어씀
-    sd.sd_app = tmp_path / "nonexistent.exe"
-    cfg = _make_cfg()
-    sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
-    sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
-    textures_dir = tmp_path / "Textures"
-
-    with patch("core.batch_runner.export_via_sd") as mock_sdk, \
+    with patch("core.batch_runner.export_preview_textures", return_value=[]), \
+         patch("core.batch_runner._wait_for_preview_textures", return_value=(False, ["normal"], 300)), \
          patch("core.batch_runner.export_all_textures", return_value=[]) as mock_all:
         _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
 
-    mock_sdk.assert_not_called()
-    mock_all.assert_called_once()
+    assert mock_all.call_args.kwargs["resolution"] == 512
 
 
-# ──────────────────────────────────────────────────
-# resolution/timeout이 cfg에서 올바르게 전달되는지 확인
-# ──────────────────────────────────────────────────
-def test_export_preview_passes_resolution_and_timeout(tmp_path):
+def test_export_preview_swallows_export_failures(tmp_path):
+    from core.renderer import RendererError
+
     sd = _make_sd(tmp_path)
-    cfg = _make_cfg(thumbnail_resolution=256, render_timeout=60)
+    cfg = _make_cfg()
     sbs_path = tmp_path / "Mat.sbs"
-    sbs_path.touch()
     sbsar_path = tmp_path / "Mat.sbsar"
-    sbsar_path.touch()
     textures_dir = tmp_path / "Textures"
+    sbs_path.touch()
+    sbsar_path.touch()
 
-    captured = {}
+    with patch("core.batch_runner.export_preview_textures", side_effect=RendererError("preview failed")), \
+         patch("core.batch_runner.export_all_textures", side_effect=RendererError("full failed")), \
+         patch("core.batch_runner._wait_for_preview_textures", return_value=(False, ["metallic"], 300)):
+        assert _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg) is False
 
-    def fake_export_all(**kwargs):
-        captured.update(kwargs)
-        return []
 
-    with patch("core.batch_runner.export_via_sd", return_value=[]), \
-         patch("core.batch_runner.export_all_textures", side_effect=fake_export_all):
-        _export_preview(sbs_path, sbsar_path, textures_dir, sd, cfg)
+def test_wait_for_preview_textures_polls_until_all_channels_exist(tmp_path):
+    states = [
+        ["basecolor"],
+        ["basecolor"],
+        [],
+    ]
+    sleeps: list[float] = []
 
-    assert captured["resolution"] == 256
-    assert captured["timeout"] == 60
+    def fake_missing(_textures_dir):
+        return states.pop(0)
+
+    with patch("core.batch_runner._missing_preview_texture_channels", side_effect=fake_missing):
+        ready, missing, waited = _wait_for_preview_textures(
+            tmp_path,
+            max_wait=30,
+            interval=10,
+            sleep=lambda seconds: sleeps.append(seconds),
+        )
+
+    assert ready is True
+    assert missing == []
+    assert waited == 20
+    assert sleeps == [10, 10]
+
+
+def test_wait_for_preview_textures_times_out_after_five_minutes(tmp_path):
+    sleeps: list[float] = []
+
+    with patch("core.batch_runner._missing_preview_texture_channels", return_value=["basecolor"]):
+        ready, missing, waited = _wait_for_preview_textures(
+            tmp_path,
+            max_wait=300,
+            interval=10,
+            sleep=lambda seconds: sleeps.append(seconds),
+        )
+
+    assert ready is False
+    assert missing == ["basecolor"]
+    assert waited == 300
+    assert len(sleeps) == 30
+
+
+def test_wait_for_preview_textures_allows_missing_optional_metallic(tmp_path):
+    tex_dir = tmp_path / "Textures"
+    tex_dir.mkdir()
+    (tex_dir / "Mat_BaseColor.png").write_bytes(b"not-empty")
+
+    ready, missing, waited = _wait_for_preview_textures(
+        tex_dir,
+        max_wait=300,
+        interval=10,
+        sleep=lambda _seconds: None,
+    )
+
+    assert ready is True
+    assert missing == []
+    assert waited == 0

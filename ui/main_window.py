@@ -12,7 +12,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QProgressBar, QSlider, QSplitter, QStatusBar, QToolBar, QVBoxLayout, QWidget, QHBoxLayout,
+    QDialogButtonBox, QProgressBar, QRadioButton, QSlider, QSplitter, QStatusBar,
+    QToolBar, QVBoxLayout, QWidget, QHBoxLayout,
 )
 
 from core.batch_runner import BatchRunner, BatchSummary, FileResult
@@ -1112,11 +1113,46 @@ class MainWindow(QMainWindow):
         self._status_label.setText(f"썸네일 등록 완료: {info.stem}")
 
     # ── 배치 처리 ─────────────────────────────────
+    def _pick_sd_thumbnail_mode(self) -> str | None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("썸네일 생성 방식")
+        layout = QVBoxLayout(dialog)
+
+        label = QLabel("SBS/SBSAR 썸네일 생성 방식을 선택하세요.")
+        layout.addWidget(label)
+
+        radio_3d = QRadioButton()
+        radio_2d = QRadioButton()
+        radio_3d.setChecked(True)
+
+        def _refresh_radio_labels() -> None:
+            radio_3d.setText(("✓ " if radio_3d.isChecked() else "  ") + "3D")
+            radio_2d.setText(("✓ " if radio_2d.isChecked() else "  ") + "2D")
+
+        radio_3d.toggled.connect(_refresh_radio_labels)
+        radio_2d.toggled.connect(_refresh_radio_labels)
+        _refresh_radio_labels()
+
+        layout.addWidget(radio_3d)
+        layout.addWidget(radio_2d)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return "2d" if radio_2d.isChecked() else "3d"
+
     def _start_batch(self, folder: Path | None = None) -> None:
         if self._mode == "ALL":
             self._start_all_batch()
             return
-        if self._mode not in ("PSD", "JPG", "FBX", "HIP") and not self._check_capture_progs_before_batch():
+        if self._mode not in ("SD", "PSD", "JPG", "FBX", "HIP") and not self._check_capture_progs_before_batch():
             return
         if self._mode == "SP":
             self._start_sp_batch(folder)
@@ -1133,6 +1169,23 @@ class MainWindow(QMainWindow):
         else:
             self._start_sd_batch(folder)
 
+    def _show_blender_install_message(self) -> None:
+        QMessageBox.warning(
+            self,
+            "Blender 설치 필요",
+            "이 썸네일 생성 방식은 Blender가 필요합니다.\n\n"
+            "현재 컴퓨터에서 Blender 실행 파일을 찾을 수 없습니다.\n"
+            "Blender를 설치한 뒤 다시 '썸네일 생성'을 실행해주세요.\n\n"
+            "이미 설치되어 있다면 설정 > 경로 설정에서 Blender 경로를 지정해주세요.",
+        )
+
+    def _require_blender_for_thumbnail(self) -> Path | None:
+        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
+        if blender_exe and blender_exe.exists():
+            return blender_exe
+        self._show_blender_install_message()
+        return None
+
     def _start_all_batch(self) -> None:
         """ALL 모드: self._infos의 파일 타입별로 각 배치 러너를 순차 실행합니다."""
         from collections import defaultdict
@@ -1146,6 +1199,15 @@ class MainWindow(QMainWindow):
 
         blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
         houdini_exe = find_houdini(getattr(self._cfg, "houdini_path", ""))
+        blender_needed = False
+        for file_type in ("SBS", "FBX"):
+            infos = by_type.get(file_type, [])
+            if any(not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail for i in infos):
+                blender_needed = True
+                break
+        if blender_needed and (not blender_exe or not blender_exe.exists()):
+            self._show_blender_install_message()
+            return
 
         summaries: dict[str, object] = {}
 
@@ -1243,13 +1305,19 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "오류", "SD 경로가 설정되지 않았습니다.\n환경 설정에서 경로를 지정해주세요.")
             return
 
+        thumbnail_mode = self._pick_sd_thumbnail_mode()
+        if thumbnail_mode is None:
+            return
+        if thumbnail_mode == "3d" and self._require_blender_for_thumbnail() is None:
+            return
+
         # 체크된 카드가 있으면 선택 파일만 처리 (재스캔 없음, 해시 무관 강제 실행)
         checked = self._grid.get_checked_infos()
         if checked:
             self._progress = ProgressDialog(len(checked), self)
             self._runner   = BatchRunner(
                 checked, self._sd_paths, self._cfg,
-                changed_only=False, parent=self,
+                changed_only=False, thumbnail_mode=thumbnail_mode, parent=self,
             )
             self._runner.progress_updated.connect(self._progress.on_progress)
             self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1287,7 +1355,7 @@ class MainWindow(QMainWindow):
         self._progress = ProgressDialog(len(targets), self)
         self._runner   = BatchRunner(
             self._infos, self._sd_paths, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
+            changed_only=self._cfg.changed_only, thumbnail_mode=thumbnail_mode, parent=self,
         )
         self._runner.progress_updated.connect(self._progress.on_progress)
         self._runner.file_completed.connect(self._progress.on_file_completed)
@@ -1387,18 +1455,7 @@ class MainWindow(QMainWindow):
 
     # ── BLENDER 배치 ──────────────────────────────
     def _start_blend_batch(self, folder: Path | None = None) -> None:
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        if not blender_exe or not blender_exe.exists():
-            answer = QMessageBox.warning(
-                self, "Blender 없음",
-                "Blender 실행 파일을 찾을 수 없습니다.\n"
-                "설정 > 경로 설정에서 Blender 경로를 지정하세요.\n\n"
-                "계속 진행하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        blender_exe = None
 
         # 체크된 카드가 있으면 선택 파일만 처리
         checked = self._grid.get_checked_infos()
@@ -1575,16 +1632,8 @@ class MainWindow(QMainWindow):
     def _start_fbx_batch(self, folder: Path | None = None) -> None:
         blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
         if not blender_exe or not blender_exe.exists():
-            answer = QMessageBox.warning(
-                self, "Blender 없음",
-                "Blender 실행 파일을 찾을 수 없습니다.\n"
-                "설정 > 경로 설정에서 Blender 경로를 지정하세요.\n\n"
-                "계속 진행하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+            self._show_blender_install_message()
+            return
 
         checked = self._grid.get_checked_infos()
         if checked:
