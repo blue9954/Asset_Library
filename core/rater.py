@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .scanner import _thumb_dir
+
 
 def stars_path_for(path: Path) -> Path:
     """path 에 대응하는 .stars 파일 경로 (thumbnail/ 서브폴더)."""
-    return path.parent / "thumbnail" / f"{path.stem}.stars"
+    return _thumb_dir(path) / f"{path.stem}.stars"
 
 
 def get_rating(path: Path) -> int:

@@ -24,7 +24,9 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image, ImageGrab, ImageStat
+from PIL import Image, ImageGrab
+
+from .win32_window import find_window, poll_until, wait_for_file
 
 # ── 경로 상수 ─────────────────────────────────────────────────────────────────
 _SCRIPT_PATH = Path(__file__).parent.parent / "Houdini" / "hip_thumb_script.py"
@@ -48,60 +50,21 @@ VK_CONTROL  = 0x11
 VK_B        = 0x42
 
 if sys.platform == "win32":
-    _user32   = ctypes.windll.user32
-    _ENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    _user32 = ctypes.windll.user32
 
 
 # ── Win32 창 탐색 ─────────────────────────────────────────────────────────────
 
-def _window_title(hwnd: int) -> str:
-    buf = ctypes.create_unicode_buffer(512)
-    _user32.GetWindowTextW(hwnd, buf, 512)
-    return buf.value
-
-
-def _window_pid(hwnd: int) -> int:
-    pid = wt.DWORD(0)
-    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return pid.value
-
-
 def _find_houdini_window(pid: int) -> int | None:
-    if sys.platform != "win32":
-        return None
-    found: list[int] = []
-
-    def _cb(hwnd: int, _: int) -> bool:
-        if not _user32.IsWindowVisible(hwnd):
-            return True
-        if _window_pid(hwnd) != pid:
-            return True
-        title = _window_title(hwnd)
-        if title and any(k in title for k in _HOUDINI_KEYWORDS):
-            found.append(hwnd)
-        return True
-
-    _user32.EnumWindows(_ENUMPROC(_cb), 0)
-    return found[0] if found else None
+    return find_window(pid, _HOUDINI_KEYWORDS)
 
 
 def _wait_for_window(pid: int, timeout: float = 90.0) -> int | None:
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < timeout:
-        hwnd = _find_houdini_window(pid)
-        if hwnd:
-            return hwnd
-        time.sleep(0.25)
-    return None
+    return poll_until(lambda: _find_houdini_window(pid), timeout, interval=0.25)
 
 
 def _wait_for_signal(signal_path: Path, timeout: float) -> bool:
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < timeout:
-        if signal_path.exists():
-            return True
-        time.sleep(0.2)
-    return False
+    return wait_for_file(signal_path, timeout, interval=0.2)
 
 
 # ── 키 입력 ───────────────────────────────────────────────────────────────────
@@ -148,11 +111,6 @@ def _mouse_move_click(x: int, y: int) -> None:
 
 
 # ── 스크린샷 ──────────────────────────────────────────────────────────────────
-
-def _is_blank(img: Image.Image, threshold: float = 235.0) -> bool:
-    stat = ImageStat.Stat(img.convert("L"))
-    return stat.mean[0] >= threshold
-
 
 def _capture_pane(hwnd: int, resolution: int) -> Image.Image | None:
     """
@@ -280,57 +238,6 @@ def generate_thumbnail(
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         img.save(str(output_path))
-        return output_path.exists()
-
-        # ① Houdini 창 대기
-        hwnd = _wait_for_window(proc.pid, timeout=window_timeout)
-        if not hwnd:
-            return False
-
-        # ② 포그라운드 + ESC ×10 (스플래시 닫기)
-        _user32.SetForegroundWindow(hwnd)
-        time.sleep(0.5)
-        _send_esc(10)
-        time.sleep(0.3)
-
-        # ③ 씬 로드 + Frame All 완료 대기
-        _wait_for_signal(signal_path, timeout=window_timeout)
-
-        # 씬 로드 실패 감지 → 썸네일 미생성
-        if signal_path.exists():
-            status = signal_path.read_text(encoding="utf-8").strip()
-            if status == "FAIL":
-                return False
-
-        time.sleep(load_wait)
-
-        hwnd = _find_houdini_window(proc.pid) or hwnd
-        _user32.SetForegroundWindow(hwnd)
-        time.sleep(0.5)
-
-        # ④ 화면 중앙 클릭 → 3D 뷰 활성화
-        center = _window_center(hwnd)
-        if center:
-            _mouse_move_click(center[0], center[1])
-            time.sleep(0.3)
-
-        # ⑤ Ctrl+B → 뷰포트 패널 최대화
-        _send_ctrl_b()
-        time.sleep(0.5)
-
-        # ⑥ 스크린샷 (패널 최대화 상태)
-        hwnd = _find_houdini_window(proc.pid) or hwnd
-        img  = _capture_pane(hwnd, resolution)
-        if img is None:
-            return False
-
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        img.save(str(output_path))
-
-        # ⑦ Ctrl+B → 패널 복원
-        _send_ctrl_b()
-        time.sleep(0.3)
-
         return output_path.exists()
 
     except Exception:

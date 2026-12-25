@@ -3,7 +3,7 @@ core/scanner.py — SBS / SBSAR 파일 재귀 탐색 + 메타데이터 수집
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -13,12 +13,22 @@ DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset({
 })
 
 # 썸네일 / 해시 / 태그 파일이 저장되는 서브폴더 이름
-_THUMB_SUBDIR = "thumbnail"
+THUMB_SUBDIR = "thumbnail"
 
 
 def _thumb_dir(source_path: Path) -> Path:
     """source_path 기준 thumbnail 서브폴더 경로."""
-    return source_path.parent / _THUMB_SUBDIR
+    return source_path.parent / THUMB_SUBDIR
+
+
+def preview_path_for(source_path: Path) -> Path:
+    """
+    source_path 의 썸네일 저장 경로 (존재 여부 무관).
+
+    SPP 는 같은 이름의 SBS 와 충돌하지 않도록 확장자를 포함한 이름을 사용합니다.
+    """
+    suffix = ".spp_preview.png" if source_path.suffix.lower() == ".spp" else "_preview.png"
+    return _thumb_dir(source_path) / f"{source_path.stem}{suffix}"
 
 
 def _migrate_to_thumb_dir(source_path: Path) -> None:
@@ -28,7 +38,7 @@ def _migrate_to_thumb_dir(source_path: Path) -> None:
     """
     parent    = source_path.parent
     stem      = source_path.stem
-    thumb_dir = parent / _THUMB_SUBDIR
+    thumb_dir = parent / THUMB_SUBDIR
 
     old_candidates = [
         parent / f"{stem}_preview.png",

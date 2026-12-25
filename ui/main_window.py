@@ -1,52 +1,51 @@
 """
 ui/main_window.py — 메인 윈도우
 좌측: 폴더 트리 / 우측: 썸네일 그리드
-모드: SD(SBS) 또는 SP(SPP) — 폴더 트리의 검색 버튼으로 전환
+모드: 폴더 트리의 검색 버튼으로 전환 (형식별 정보는 ui/asset_modes.py)
 """
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QDialogButtonBox, QProgressBar, QRadioButton, QSlider, QSplitter, QStatusBar,
-    QToolBar, QVBoxLayout, QWidget, QHBoxLayout,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QProgressBar, QRadioButton, QSlider, QSplitter,
+    QStatusBar, QToolBar, QVBoxLayout,
 )
 
-from core.batch_runner import BatchRunner, BatchSummary, FileResult
+from core.asset_info import select_targets
+from core.batch_runner import BatchRunner
+from core.blend_batch_runner import BlendBatchRunner
+from core.blender_finder import find_blender
 from core.config import AppConfig, load_config, save_config
-from core.hasher import (delete_hash, delete_hashes_in_folder,
-                         delete_sp_previews_in_folder, update_changed_flags)
-from core.tagger import collect_tag_counts, files_for_tag, files_for_tags
-from core.updater import UpdaterError, upgrade_sbs
-from core.scanner import SBSFileInfo
-from core.sd_finder import SDToolPaths, find_sd_paths, make_paths_from_dir
-from core.sp_batch_runner import SPBatchRunner, SPBatchSummary, SPFileResult
+from core.fbx_batch_runner import FBXThumbnailWorker
+from core.hasher import delete_hashes_in_folder, delete_sp_previews_in_folder
+from core.hip_batch_runner import HIPThumbnailWorker
+from core.houdini_finder import find_houdini
+from core.jpg_batch_runner import JPGThumbnailWorker
+from core.psd_batch_runner import PSDThumbnailWorker
+from core.scanner import SBSFileInfo, preview_path_for
+from core.sd_finder import SDToolPaths, find_sd_paths
+from core.sp_batch_runner import SPBatchRunner, SPBatchSummary
 from core.sp_finder import SPToolPaths, find_sp_paths
 from core.sp_scanner import SPPFileInfo
-from core.blender_finder import find_blender
-from core.blender_scanner import BlenderFileInfo
-from core.blend_batch_runner import BlendBatchRunner, BlendBatchSummary, BlendFileResult
-from core.psd_scanner import PSDFileInfo
-from core.psd_batch_runner import PSDThumbnailWorker, PSDSummary, PSDFileResult
-from core.jpg_scanner import JPGFileInfo
-from core.jpg_batch_runner import JPGThumbnailWorker, JPGSummary, JPGFileResult
-from core.fbx_scanner import FBXFileInfo
-from core.fbx_batch_runner import FBXThumbnailWorker, FBXSummary, FBXFileResult
-from core.hip_scanner import HIPFileInfo
-from core.hip_batch_runner import HIPThumbnailWorker, HIPSummary, HIPFileResult
-from core.houdini_finder import find_houdini
-from ui.file_info_dialog import FileInfoDialog
+from core.tagger import collect_tag_counts, files_for_tag, files_for_tags
+from core.updater import UpdaterError, upgrade_sbs
+from ui.asset_modes import ALL_COLOR, ALL_LABEL, ALL_MODE, MODES, mode_for_path
 from ui.folder_tree_panel import FolderTreePanel
 from ui.progress_dialog import ProgressDialog
 from ui.scan_worker import ScanWorker
 from ui.settings_dialog import SettingsDialog
 from ui.summary_dialog import SummaryDialog
 from ui.thumbnail_grid_panel import ThumbnailGridPanel
-from utils.file_ops import open_in_explorer
+from utils.file_ops import copy_to_clipboard, open_in_explorer, pick_directory
 from utils.report import save_failed_txt, save_report_json
 from utils.theme import apply_theme
 
@@ -63,7 +62,7 @@ class MainWindow(QMainWindow):
         self._workspace:      Path | None  = None
         self._current_root:   Path | None  = None
         self._active_tag:     str | None   = None
-        self._mode:           str          = "SD"        # "SD", "SP", "BLENDER"
+        self._mode:           str          = "SD"        # ui.asset_modes.MODES 의 키 또는 ALL_MODE
         self._last_clicked_info             = None        # 마지막 단일 클릭 카드
         self._min_rating:     int          = 0            # 별점 필터 (0 = 전체)
         self._sort_key:       str          = "name"       # "name" | "date" | "size"
@@ -90,13 +89,13 @@ class MainWindow(QMainWindow):
         self._folder_tree.setMaximumWidth(320)
         self._folder_tree.folder_selected.connect(self._on_folder_selected)
         self._folder_tree.workspace_changed.connect(self._load_workspace)
-        self._folder_tree.spp_search_requested.connect(self._on_spp_search_requested)
-        self._folder_tree.search_requested.connect(self._on_search_requested)
-        self._folder_tree.blender_search_requested.connect(self._on_blender_search_requested)
-        self._folder_tree.psd_search_requested.connect(self._on_psd_search_requested)
-        self._folder_tree.jpg_search_requested.connect(self._on_jpg_search_requested)
-        self._folder_tree.fbx_search_requested.connect(self._on_fbx_search_requested)
-        self._folder_tree.hip_search_requested.connect(self._on_hip_search_requested)
+        self._folder_tree.spp_search_requested.connect(partial(self._on_type_search_requested, "SP"))
+        self._folder_tree.search_requested.connect(partial(self._on_type_search_requested, "SD"))
+        self._folder_tree.blender_search_requested.connect(partial(self._on_type_search_requested, "BLENDER"))
+        self._folder_tree.psd_search_requested.connect(partial(self._on_type_search_requested, "PSD"))
+        self._folder_tree.jpg_search_requested.connect(partial(self._on_type_search_requested, "JPG"))
+        self._folder_tree.fbx_search_requested.connect(partial(self._on_type_search_requested, "FBX"))
+        self._folder_tree.hip_search_requested.connect(partial(self._on_type_search_requested, "HIP"))
         self._folder_tree.all_search_requested.connect(self._on_all_search_requested)
         self._folder_tree.favorite_file_requested.connect(self._on_favorite_file_requested)
         self._folder_tree.render_requested.connect(self._start_batch)
@@ -174,8 +173,8 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
 
+        # F5 는 메뉴 액션에만 지정 (중복 지정하면 Qt 가 모호한 단축키로 무시함)
         act_refresh = QAction("🔄 새로 고침", self)
-        act_refresh.setShortcut(QKeySequence("F5"))
         act_refresh.triggered.connect(self._refresh)
         tb.addAction(act_refresh)
 
@@ -273,34 +272,13 @@ class MainWindow(QMainWindow):
     def _set_mode(self, mode: str) -> None:
         """모드를 전환하고 툴바 레이블을 갱신합니다."""
         self._mode = mode
-        if mode == "SP":
-            self._mode_label.setText("[ SP 모드 ]")
-            self._mode_label.setStyleSheet("color: #ffb74d; font-weight: bold; padding: 0 6px;")
-        elif mode == "BLENDER":
-            self._mode_label.setText("[ BLENDER 모드 ]")
-            self._mode_label.setStyleSheet("color: #e87d0d; font-weight: bold; padding: 0 6px;")
-        elif mode == "PSD":
-            self._mode_label.setText("[ PSD 모드 ]")
-            self._mode_label.setStyleSheet("color: #ce93d8; font-weight: bold; padding: 0 6px;")
-        elif mode == "JPG":
-            self._mode_label.setText("[ JPG 모드 ]")
-            self._mode_label.setStyleSheet("color: #fff176; font-weight: bold; padding: 0 6px;")
-        elif mode == "FBX":
-            self._mode_label.setText("[ FBX 모드 ]")
-            self._mode_label.setStyleSheet("color: #90caf9; font-weight: bold; padding: 0 6px;")
-        elif mode == "HIP":
-            self._mode_label.setText("[ HIP 모드 ]")
-            self._mode_label.setStyleSheet("color: #ef9a9a; font-weight: bold; padding: 0 6px;")
-        elif mode == "ALL":
-            self._mode_label.setText("[ 전체 모드 ]")
-            self._mode_label.setStyleSheet("color: #a5d6a7; font-weight: bold; padding: 0 6px;")
-        else:
-            self._mode_label.setText("[ SD 모드 ]")
-            self._mode_label.setStyleSheet("color: #4fc3f7; font-weight: bold; padding: 0 6px;")
+        label = ALL_LABEL if mode == ALL_MODE else mode
+        color = ALL_COLOR if mode == ALL_MODE else MODES[mode].color
+        self._mode_label.setText(f"[ {label} 모드 ]")
+        self._mode_label.setStyleSheet(f"color: {color}; font-weight: bold; padding: 0 6px;")
 
     # ── 작업 폴더 ─────────────────────────────────
     def _pick_workspace(self) -> None:
-        from utils.file_ops import pick_directory
         folder = pick_directory(self, "작업 폴더 선택")
         if folder:
             self._load_workspace(Path(folder))
@@ -322,167 +300,43 @@ class MainWindow(QMainWindow):
         self._grid.set_files([])
         self._status_label.setText(str(folder))
 
-    # ── SD 검색 ───────────────────────────────────
-    def _on_search_requested(self, folder: Path) -> None:
-        self._set_mode("SD")
-        self._current_root = folder
+    # ── 검색 ──────────────────────────────────────
+    def _remember_first_workspace(self, folder: Path) -> None:
+        """작업 폴더가 없을 때만 folder 를 작업 폴더로 등록 & 저장합니다."""
         if self._workspace is None:
-            # 처음 검색 시에만 workspace로 등록 & 저장
             self._workspace = folder
             self._cfg.last_workspace = str(folder)
             save_config(self._cfg)
+
+    def _on_type_search_requested(self, mode: str, folder: Path) -> None:
+        self._set_mode(mode)
+        self._current_root = folder
+        self._remember_first_workspace(folder)
         self._scan_and_display(folder)
 
-    def _scan_and_display(self, root: Path) -> None:
-        self._run_scan(root, "SD")
-
-    # ── SP 검색 ───────────────────────────────────
-    def _on_spp_search_requested(self, folder: Path) -> None:
-        self._set_mode("SP")
-        self._current_root = folder
-        if self._workspace is None:
-            # 처음 검색 시에만 workspace로 등록 & 저장
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_sp(folder)
-
-    def _scan_and_display_sp(self, root: Path) -> None:
-        self._run_scan(root, "SP")
-
-    # ── BLENDER 검색 ──────────────────────────────
-    def _on_blender_search_requested(self, folder: Path) -> None:
-        self._set_mode("BLENDER")
-        self._current_root = folder
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_blender(folder)
-
-    def _scan_and_display_blender(self, root: Path) -> None:
-        self._run_scan(root, "BLENDER")
-
-    # ── PSD 검색 ──────────────────────────────────
-    def _on_psd_search_requested(self, folder: Path) -> None:
-        self._set_mode("PSD")
-        self._current_root = folder
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_psd(folder)
-
-    def _scan_and_display_psd(self, root: Path) -> None:
-        self._run_scan(root, "PSD")
-
-    # ── JPG 검색 ──────────────────────────────────
-    def _on_jpg_search_requested(self, folder: Path) -> None:
-        self._set_mode("JPG")
-        self._current_root = folder
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_jpg(folder)
-
-    def _scan_and_display_jpg(self, root: Path) -> None:
-        self._run_scan(root, "JPG")
-
-    # ── FBX 검색 ──────────────────────────────────
-    def _on_fbx_search_requested(self, folder: Path) -> None:
-        self._set_mode("FBX")
-        self._current_root = folder
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_fbx(folder)
-
-    def _scan_and_display_fbx(self, root: Path) -> None:
-        self._run_scan(root, "FBX")
-
-    # ── HIP 검색 ──────────────────────────────────
-    def _on_hip_search_requested(self, folder: Path) -> None:
-        self._set_mode("HIP")
-        self._current_root = folder
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._scan_and_display_hip(folder)
-
-    def _scan_and_display_hip(self, root: Path) -> None:
-        self._run_scan(root, "HIP")
-
-    # ── 전체 파일 검색 ────────────────────────────
     def _on_all_search_requested(self, folder: Path) -> None:
         """모든 파일 타입을 스캔하여 그리드에 표시합니다 (썸네일 생성 없음)."""
-        if self._workspace is None:
-            self._workspace = folder
-            self._cfg.last_workspace = str(folder)
-            save_config(self._cfg)
-        self._current_root = folder
-        self._set_mode("ALL")
-        self._scan_all_and_display(folder)
+        self._on_type_search_requested(ALL_MODE, folder)
 
-    def _scan_all_and_display(self, root: Path) -> None:
-        """모든 파일 타입을 스캔하고 결합된 결과를 그리드에 표시합니다."""
-        combined: list = []
-        for mode in ("SP", "SD", "BLENDER", "PSD", "JPG", "FBX", "HIP"):
-            combined.extend(self._run_scan_collect(root, mode))
+    def _scan_and_display(self, root: Path) -> None:
+        """현재 모드로 스캔한 결과를 그리드에 표시합니다."""
+        modes = list(MODES) if self._mode == ALL_MODE else [self._mode]
+        infos: list = []
+        for mode in modes:
+            infos.extend(self._run_scan(root, mode))
 
-        self._infos = combined
+        self._infos = infos
         self._active_tag = None
-        counts = collect_tag_counts(self._infos)
-        self._grid.set_tag_counts(counts)
+        self._grid.set_tag_counts(collect_tag_counts(infos))
         self._apply_filter(self._search.text())
         self._update_status()
 
-    def _run_scan_collect(self, root: Path, mode: str) -> list:
-        """지정 모드로 파일을 스캔하고 결과를 반환합니다. self._infos와 UI는 변경하지 않습니다."""
-        ext = {"SP": "SPP", "BLENDER": "BLEND", "PSD": "PSD", "JPG": "JPG", "FBX": "FBX", "HIP": "HIP"}.get(mode, "SBS")
+    def _run_scan(self, root: Path, mode: str) -> list:
+        """백그라운드에서 스캔하는 동안 진행 다이얼로그를 표시하고 결과를 반환합니다."""
+        ext = MODES[mode].file_type
 
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{ext} 파일 스캔 중…")
-        dlg.setMinimumWidth(420)
-        dlg.setWindowFlags(
-            Qt.WindowType.Dialog |
-            Qt.WindowType.WindowTitleHint |
-            Qt.WindowType.CustomizeWindowHint,
-        )
-        v = QVBoxLayout(dlg)
-        v.setSpacing(12)
-        v.setContentsMargins(16, 16, 16, 16)
-        lbl = QLabel(f"{ext} 파일을 탐색하는 중입니다…")
-        bar = QProgressBar()
-        bar.setRange(0, 0)
-        v.addWidget(lbl)
-        v.addWidget(bar)
-
-        worker = ScanWorker(root, mode, self._cfg, self)
-        results: list = []
-
-        def _on_progress(count: int, name: str) -> None:
-            lbl.setText(f"{ext} 파일 {count}개 발견  |  {name}")
-
-        def _on_finished(r: list) -> None:
-            results[:] = r
-            dlg.accept()
-
-        worker.progress.connect(_on_progress)
-        worker.finished.connect(_on_finished)
-        worker.start()
-        dlg.exec()
-        worker.wait()
-        return results
-
-    def _run_scan(self, root: Path, mode: str) -> None:
-        """파일 스캔을 백그라운드 스레드로 실행하고 프로그래스 다이얼로그를 표시합니다."""
-        ext = {"SP": "SPP", "BLENDER": "BLEND", "PSD": "PSD", "JPG": "JPG", "FBX": "FBX", "HIP": "HIP"}.get(mode, "SBS")
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle("파일 스캔 중…")
         dlg.setMinimumWidth(420)
         dlg.setWindowFlags(
             Qt.WindowType.Dialog |
@@ -499,17 +353,13 @@ class MainWindow(QMainWindow):
         v.addWidget(bar)
 
         worker = ScanWorker(root, mode, self._cfg, self)
+        results: list = []
 
         def _on_progress(count: int, name: str) -> None:
             lbl.setText(f"{ext} 파일 {count}개 발견  |  {name}")
 
-        def _on_finished(results: list) -> None:
-            self._infos = results
-            self._active_tag = None
-            counts = collect_tag_counts(self._infos)
-            self._grid.set_tag_counts(counts)
-            self._apply_filter(self._search.text())
-            self._update_status()
+        def _on_finished(found: list) -> None:
+            results[:] = found
             dlg.accept()
 
         worker.progress.connect(_on_progress)
@@ -517,21 +367,19 @@ class MainWindow(QMainWindow):
         worker.start()
         dlg.exec()
         worker.wait()
+        worker.deleteLater()
+        dlg.deleteLater()
+        return results
 
     # ── 공통 상태 표시 ────────────────────────────
     def _update_status(self) -> None:
         total     = len(self._infos)
         has_thumb = sum(1 for i in self._infos if i.has_thumbnail)
         changed   = sum(1 for i in self._infos if i.hash_changed)
-        if self._mode == "ALL":
-            self._status_label.setText(
-                f"[전체] 총 {total}개  |  썸네일 있음: {has_thumb}개  |  변경 감지: {changed}개"
-            )
-        else:
-            ext = {"SP": "SPP", "BLENDER": "BLEND", "PSD": "PSD", "JPG": "JPG", "FBX": "FBX", "HIP": "HIP"}.get(self._mode, "SBS")
-            self._status_label.setText(
-                f"[{ext}] 총 {total}개  |  썸네일 있음: {has_thumb}개  |  변경 감지: {changed}개"
-            )
+        name = ALL_LABEL if self._mode == ALL_MODE else MODES[self._mode].file_type
+        self._status_label.setText(
+            f"[{name}] 총 {total}개  |  썸네일 있음: {has_thumb}개  |  변경 감지: {changed}개"
+        )
 
     # ── 그리드 필터 ───────────────────────────────
     def _filter_grid(self, text: str) -> None:
@@ -593,32 +441,25 @@ class MainWindow(QMainWindow):
         self._status_label.setText(str(info.sbs_path))
 
     def _on_card_double_clicked(self, info) -> None:
-        ft = getattr(info, "file_type", "SBS")
-        if self._mode == "ALL":
-            # ALL 모드: 파일 타입별로 적절한 앱으로 열기
-            _dispatch = {
-                "SPP":   self._open_spp_in_sp,
-                "BLEND": self._open_blend_in_blender,
-                "PSD":   self._open_psd_default,
-                "JPG":   self._open_jpg_default,
-                "FBX":   self._open_fbx_default,
-                "HIP":   self._open_hip_default,
-            }
-            _dispatch.get(ft, self._open_sbs_in_sd)(info)
-        elif self._mode == "SP":
-            self._open_spp_in_sp(info)
-        elif self._mode == "BLENDER":
-            self._open_blend_in_blender(info)
-        elif self._mode == "PSD":
-            self._open_psd_default(info)
-        elif self._mode == "JPG":
-            self._open_jpg_default(info)
-        elif self._mode == "FBX":
-            self._open_fbx_default(info)
-        elif self._mode == "HIP":
-            self._open_hip_default(info)
-        else:
-            self._open_sbs_in_sd(info)
+        """파일 형식에 맞는 앱으로 엽니다."""
+        openers = {
+            "SBS":   self._open_sbs_in_sd,
+            "SPP":   self._open_spp_in_sp,
+            "BLEND": self._open_blend_in_blender,
+            "FBX":   self._show_in_explorer,
+        }
+        openers.get(info.file_type, self._open_default)(info)
+
+    def _replace_info(self, updated) -> None:
+        """갱신된 파일 정보를 목록·마지막 클릭 카드·그리드에 반영합니다."""
+        path = updated.sbs_path
+        for i, item in enumerate(self._infos):
+            if item.sbs_path == path:
+                self._infos[i] = updated
+                break
+        if self._last_clicked_info and self._last_clicked_info.sbs_path == path:
+            self._last_clicked_info = updated
+        self._grid.refresh_card(updated)
 
     def _open_sbs_in_sd(self, info: SBSFileInfo) -> None:
         if self._sd_paths and self._sd_paths.sbsupdater.exists():
@@ -640,45 +481,33 @@ class MainWindow(QMainWindow):
         else:
             open_in_explorer(info.spp_path.parent)
 
-    def _open_blend_in_blender(self, info: BlenderFileInfo) -> None:
-        self._status_label.setText(str(info.blend_path))
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        if blender_exe and blender_exe.exists():
-            subprocess.Popen([str(blender_exe), str(info.blend_path)])
+    def _open_blend_in_blender(self, info) -> None:
+        self._status_label.setText(str(info.sbs_path))
+        blender_exe = self._find_blender()
+        if blender_exe:
+            subprocess.Popen([str(blender_exe), str(info.sbs_path)])
         else:
-            open_in_explorer(info.blend_path.parent)
+            open_in_explorer(info.sbs_path.parent)
 
-    def _open_psd_default(self, info: PSDFileInfo) -> None:
-        """PSD 파일을 시스템 기본 앱(Photoshop 등)으로 엽니다."""
-        import os
-        self._status_label.setText(str(info.psd_path))
+    def _open_default(self, info) -> None:
+        """시스템 기본 앱(Photoshop, Houdini 등)으로 엽니다."""
+        self._status_label.setText(str(info.sbs_path))
         try:
-            os.startfile(str(info.psd_path))
+            os.startfile(str(info.sbs_path))
         except Exception:
-            open_in_explorer(info.psd_path.parent)
+            open_in_explorer(info.sbs_path.parent)
 
-    def _open_jpg_default(self, info: JPGFileInfo) -> None:
-        """JPG 파일을 시스템 기본 앱으로 엽니다."""
-        import os
-        self._status_label.setText(str(info.jpg_path))
-        try:
-            os.startfile(str(info.jpg_path))
-        except Exception:
-            open_in_explorer(info.jpg_path.parent)
+    def _show_in_explorer(self, info) -> None:
+        self._status_label.setText(str(info.sbs_path))
+        open_in_explorer(info.sbs_path)
 
-    def _open_fbx_default(self, info: FBXFileInfo) -> None:
-        """FBX 파일을 탐색기에서 선택한 채로 엽니다."""
-        self._status_label.setText(str(info.fbx_path))
-        open_in_explorer(info.fbx_path)
+    def _find_blender(self) -> Path | None:
+        exe = find_blender(self._cfg.blender_path)
+        return exe if exe and exe.exists() else None
 
-    def _open_hip_default(self, info: HIPFileInfo) -> None:
-        """HIP 파일을 시스템 기본 앱(Houdini)으로 엽니다."""
-        import os
-        self._status_label.setText(str(info.hip_path))
-        try:
-            os.startfile(str(info.hip_path))
-        except Exception:
-            open_in_explorer(info.hip_path.parent)
+    def _find_houdini(self) -> Path | None:
+        exe = find_houdini(self._cfg.houdini_path)
+        return exe if exe and exe.exists() else None
 
     def _checked_targets(self, triggered) -> list:
         checked = self._grid.get_checked_infos()
@@ -690,10 +519,6 @@ class MainWindow(QMainWindow):
     # ── 텍스처 해상도 선택 다이얼로그 ───────────────
     def _pick_export_resolution(self, default_res: int = 512) -> int | None:
         """텍스처 내보내기 해상도 선택 팝업. 취소 시 None 반환."""
-        from PySide6.QtWidgets import (
-            QDialog, QDialogButtonBox, QLabel, QRadioButton, QVBoxLayout,
-        )
-
         dlg = QDialog(self)
         dlg.setWindowTitle("텍스처 해상도 선택")
         dlg.setFixedWidth(260)
@@ -755,28 +580,22 @@ class MainWindow(QMainWindow):
         return default_res
 
     # ── SD: 텍스처 내보내기 ───────────────────────
-    def _on_export_requested(self, info) -> None:
-        ft = getattr(info, "file_type", "SBS")
-        mode = ft if self._mode == "ALL" else self._mode
-        if mode == "SP":
-            self._on_sp_export_requested(info)
-            return
-        if mode == "PSD":
-            open_in_explorer(info.psd_path.parent)
-            return
-        if mode == "JPG":
-            open_in_explorer(info.jpg_path.parent)
-            return
-        if mode == "FBX":
-            open_in_explorer(info.fbx_path.parent)
-            return
-        if mode == "HIP":
-            open_in_explorer(info.hip_path.parent)
-            return
+    def _ensure_sbsar(self, info: SBSFileInfo) -> Path:
+        """SBSAR 경로를 반환합니다. 없으면 컴파일합니다 (실패 시 CookerError)."""
+        from core.cooker import cook_to_sbsar, resolve_sbsar_output_dir
 
-        from core.cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
-        from core.renderer import RendererError, export_all_textures
-        from utils.file_ops import pick_directory
+        if info.has_sbsar:
+            return info.sbsar_path
+        self._status_label.setText(f"SBSAR 컴파일 중… {info.stem}")
+        QApplication.processEvents()
+        cook_dir = resolve_sbsar_output_dir(
+            info.sbs_path, self._cfg.sbsar_output_mode, self._cfg.sbsar_custom_output,
+        )
+        return cook_to_sbsar(self._sd_paths.sbscooker, info.sbs_path, cook_dir)
+
+    def _on_export_requested(self, info: SBSFileInfo) -> None:
+        from core.cooker import CookerError
+        from core.renderer import export_all_textures
 
         if not self._sd_paths:
             QMessageBox.warning(self, "오류", "SD 경로가 설정되지 않았습니다.")
@@ -792,17 +611,7 @@ class MainWindow(QMainWindow):
             ok, fail = 0, 0
             for target in targets:
                 try:
-                    sbsar_path = target.sbsar_path if target.has_sbsar else None
-                    if sbsar_path is None:
-                        self._status_label.setText(f"컴파일 중… {target.stem}")
-                        QApplication.processEvents()
-                        cook_dir = resolve_sbsar_output_dir(
-                            target.sbs_path, self._cfg.sbsar_output_mode,
-                            self._cfg.sbsar_custom_output,
-                        )
-                        sbsar_path = cook_to_sbsar(
-                            self._sd_paths.sbscooker, target.sbs_path, cook_dir
-                        )
+                    sbsar_path = self._ensure_sbsar(target)
                     output_dir = target.sbs_path.parent / "Textures"
                     self._status_label.setText(f"내보내는 중… {target.stem}")
                     QApplication.processEvents()
@@ -823,23 +632,13 @@ class MainWindow(QMainWindow):
             )
             return
 
-        target     = targets[0]
-        sbsar_path = target.sbsar_path if target.has_sbsar else None
-        if sbsar_path is None:
-            self._status_label.setText(f"SBSAR 컴파일 중… {target.stem}")
-            QApplication.processEvents()
-            try:
-                cook_dir = resolve_sbsar_output_dir(
-                    target.sbs_path, self._cfg.sbsar_output_mode,
-                    self._cfg.sbsar_custom_output,
-                )
-                sbsar_path = cook_to_sbsar(
-                    self._sd_paths.sbscooker, target.sbs_path, cook_dir
-                )
-            except CookerError as exc:
-                QMessageBox.critical(self, "컴파일 실패", str(exc))
-                self._status_label.setText("")
-                return
+        target = targets[0]
+        try:
+            sbsar_path = self._ensure_sbsar(target)
+        except CookerError as exc:
+            QMessageBox.critical(self, "컴파일 실패", str(exc))
+            self._status_label.setText("")
+            return
 
         default_dir = str(sbsar_path.parent / f"{target.stem}_textures")
         chosen = pick_directory(self, "텍스처 내보낼 폴더 선택", default_dir)
@@ -876,26 +675,32 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "오류", "SD 경로가 설정되지 않았습니다.")
             return
 
+        self._run_for_targets(info, self._export_render_one, "텍스처 내보내기+렌더 완료", "실패")
+
+    def _run_for_targets(self, info, action, done_label: str, error_title: str) -> None:
+        """
+        info(또는 체크된 카드 전체)에 action 을 실행하고 결과를 안내합니다.
+        action(target) 은 성공 시 None, 실패 시 오류 메시지를 반환해야 합니다.
+        """
         targets = self._checked_targets(info)
         multi   = len(targets) > 1
         errors: list[str] = []
 
         for target in targets:
-            err = self._export_render_one(target)
-            if err is not None:
-                if multi:
-                    errors.append(f"• {target.stem}: {err}")
-                    self._status_label.setText(f"실패 (스킵): {target.stem}")
-                    QApplication.processEvents()
-                else:
-                    QMessageBox.critical(self, "실패", err)
+            err = action(target)
+            if err is None:
+                continue
+            if multi:
+                errors.append(f"• {target.stem}: {err}")
+                self._status_label.setText(f"실패 (스킵): {target.stem}")
+                QApplication.processEvents()
+            else:
+                QMessageBox.critical(self, error_title, err)
 
         if multi:
             self._grid.clear_checks()
             ok = len(targets) - len(errors)
-            self._status_label.setText(
-                f"텍스처 내보내기+렌더 완료: {ok}개 성공, {len(errors)}개 실패"
-            )
+            self._status_label.setText(f"{done_label}: {ok}개 성공, {len(errors)}개 실패")
             if errors:
                 QMessageBox.warning(
                     self, "일부 파일 실패",
@@ -909,28 +714,14 @@ class MainWindow(QMainWindow):
         3. Textures/ 폴더를 소스로 Blender PBR Sphere 썸네일 렌더링
         성공 시 None, 실패 시 오류 메시지 반환.
         """
-        from core.blender_finder import find_blender
-        from core.cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
-        from core.renderer import (
-            RendererError, export_all_textures, render_thumbnail, thumbnail_path_for,
-        )
-        from dataclasses import replace
+        from core.cooker import CookerError
+        from core.renderer import RendererError, export_all_textures, render_thumbnail
 
         # ── 1. SBSAR 컴파일 ───────────────────────────
-        sbsar_path = info.sbsar_path if info.has_sbsar else None
-        if sbsar_path is None:
-            self._status_label.setText(f"SBSAR 컴파일 중… {info.stem}")
-            QApplication.processEvents()
-            try:
-                cook_dir   = resolve_sbsar_output_dir(
-                    info.sbs_path, self._cfg.sbsar_output_mode,
-                    self._cfg.sbsar_custom_output,
-                )
-                sbsar_path = cook_to_sbsar(
-                    self._sd_paths.sbscooker, info.sbs_path, cook_dir
-                )
-            except CookerError as exc:
-                return f"컴파일 실패: {exc}"
+        try:
+            sbsar_path = self._ensure_sbsar(info)
+        except CookerError as exc:
+            return f"컴파일 실패: {exc}"
 
         # ── 2. 모든 텍스처 → Textures/ 폴더 내보내기 ─
         textures_dir = info.sbs_path.parent / "Textures"
@@ -949,8 +740,8 @@ class MainWindow(QMainWindow):
             return f"텍스처 내보내기 실패: {exc}"
 
         # ── 3. Blender PBR Sphere 썸네일 렌더링 ───────
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        thumb_path  = thumbnail_path_for(info.sbs_path)
+        blender_exe = self._find_blender()
+        thumb_path  = preview_path_for(info.sbs_path)
         self._status_label.setText(f"Blender 렌더링 중… {info.stem}")
         QApplication.processEvents()
         try:
@@ -967,91 +758,28 @@ class MainWindow(QMainWindow):
             return f"렌더링 실패: {exc}"
 
         # ── 4. 카드 즉시 갱신 ────────────────────────
-        updated = replace(info, thumbnail_path=thumb_path, sbsar_path=sbsar_path)
-        for i, item in enumerate(self._infos):
-            if item.sbs_path == info.sbs_path:
-                self._infos[i] = updated
-                break
-        if self._last_clicked_info and self._last_clicked_info.sbs_path == info.sbs_path:
-            self._last_clicked_info = updated
-        self._grid.refresh_card(updated)
+        self._replace_info(replace(info, thumbnail_path=thumb_path, sbsar_path=sbsar_path))
         self._status_label.setText(f"썸네일 생성 완료: {info.stem}")
         return None
 
-    # ── SP: 텍스처 폴더 열기 ──────────────────────
-    def _on_sp_export_requested(self, info: SPPFileInfo) -> None:
-        """SP 모드: 텍스처 폴더가 있으면 탐색기로 열고, 없으면 SPP 폴더를 엽니다."""
-        tex_dir = getattr(info, "textures_dir", None)
-        if tex_dir and tex_dir.is_dir():
-            open_in_explorer(tex_dir)
-        else:
-            open_in_explorer(info.spp_path.parent)
-            QMessageBox.information(
-                self, "텍스처 폴더 없음",
-                f"'{info.stem}' 옆에 Textures/ 폴더가 없습니다.\n"
-                "Substance Painter에서 먼저 텍스처를 내보내 주세요.",
-            )
-
     # ── SD: BaseColor 썸네일 등록 ─────────────────
     def _on_register_basecolor(self, info) -> None:
-        if self._mode == "SP":
-            # SP 모드에서는 이미지 직접 선택으로 대체
-            self._on_pick_thumbnail(info)
-            return
-
-        from core.cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
-        from core.renderer import RendererError, render_thumbnail, thumbnail_path_for
-
         if not self._sd_paths:
             QMessageBox.warning(self, "오류", "SD 경로가 설정되지 않았습니다.")
             return
-
-        targets = self._checked_targets(info)
-        multi   = len(targets) > 1
-        errors: list[str] = []
-
-        for target in targets:
-            err = self._register_basecolor_one(target)
-            if err is not None:
-                if multi:
-                    errors.append(f"• {target.stem}: {err}")
-                    self._status_label.setText(f"실패 (스킵): {target.stem}")
-                    QApplication.processEvents()
-                else:
-                    QMessageBox.critical(self, "추출 실패", err)
-
-        if multi:
-            self._grid.clear_checks()
-            ok = len(targets) - len(errors)
-            self._status_label.setText(f"썸네일 등록 완료: {ok}개 성공, {len(errors)}개 실패")
-            if errors:
-                QMessageBox.warning(
-                    self, "일부 파일 실패",
-                    f"{len(errors)}개 파일에서 오류가 발생했습니다:\n\n" + "\n".join(errors),
-                )
+        self._run_for_targets(info, self._register_basecolor_one, "썸네일 등록 완료", "추출 실패")
 
     def _register_basecolor_one(self, info: SBSFileInfo) -> str | None:
         """BaseColor 추출을 시도합니다. 성공 시 None, 실패 시 오류 메시지를 반환합니다."""
-        from core.cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
-        from core.renderer import RendererError, render_thumbnail, thumbnail_path_for
-        from dataclasses import replace
+        from core.cooker import CookerError
+        from core.renderer import render_thumbnail
 
-        sbsar_path = info.sbsar_path if info.has_sbsar else None
-        if sbsar_path is None:
-            self._status_label.setText(f"SBSAR 컴파일 중… {info.stem}")
-            QApplication.processEvents()
-            try:
-                cook_dir   = resolve_sbsar_output_dir(
-                    info.sbs_path, self._cfg.sbsar_output_mode,
-                    self._cfg.sbsar_custom_output,
-                )
-                sbsar_path = cook_to_sbsar(
-                    self._sd_paths.sbscooker, info.sbs_path, cook_dir
-                )
-            except CookerError as exc:
-                return f"컴파일 실패: {exc}"
+        try:
+            sbsar_path = self._ensure_sbsar(info)
+        except CookerError as exc:
+            return f"컴파일 실패: {exc}"
 
-        thumb_path = info.thumbnail_path or thumbnail_path_for(info.sbs_path)
+        thumb_path = info.thumbnail_path or preview_path_for(info.sbs_path)
         self._status_label.setText(f"BaseColor 추출 중… {info.stem}")
         QApplication.processEvents()
         try:
@@ -1065,18 +793,12 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             return f"추출 실패: {exc}"
 
-        updated = replace(info, thumbnail_path=thumb_path, sbsar_path=sbsar_path)
-        for i, item in enumerate(self._infos):
-            if item.sbs_path == info.sbs_path:
-                self._infos[i] = updated
-                break
-        self._grid.refresh_card(updated)
+        self._replace_info(replace(info, thumbnail_path=thumb_path, sbsar_path=sbsar_path))
         return None
 
     # ── 공통: 이미지 파일로 썸네일 등록 ──────────
     def _on_pick_thumbnail(self, info) -> None:
-        from core.renderer import make_thumbnail_from_texture, thumbnail_path_for, RendererError
-        from dataclasses import replace
+        from core.renderer import RendererError, make_thumbnail_from_texture
         from PySide6.QtWidgets import QFileDialog
 
         image_filter = (
@@ -1090,7 +812,7 @@ class MainWindow(QMainWindow):
         if not src:
             return
 
-        thumb_path = info.thumbnail_path or thumbnail_path_for(info.sbs_path)
+        thumb_path = info.thumbnail_path or preview_path_for(info.sbs_path)
         self._status_label.setText(f"썸네일 등록 중… {info.stem}")
         QApplication.processEvents()
         try:
@@ -1104,12 +826,7 @@ class MainWindow(QMainWindow):
             self._status_label.setText("")
             return
 
-        updated = replace(info, thumbnail_path=thumb_path)
-        for i, item in enumerate(self._infos):
-            if item.sbs_path == info.sbs_path:
-                self._infos[i] = updated
-                break
-        self._grid.refresh_card(updated)
+        self._replace_info(replace(info, thumbnail_path=thumb_path))
         self._status_label.setText(f"썸네일 등록 완료: {info.stem}")
 
     # ── 배치 처리 ─────────────────────────────────
@@ -1202,25 +919,163 @@ class MainWindow(QMainWindow):
         return 15.0
 
     def _start_batch(self, folder: Path | None = None) -> None:
-        if self._mode == "ALL":
+        if self._mode == ALL_MODE:
             self._start_all_batch()
-            return
-        if self._mode not in ("SD", "BLENDER", "PSD", "JPG", "FBX", "HIP") and not self._check_capture_progs_before_batch():
-            return
-        if self._mode == "SP":
-            self._start_sp_batch(folder)
-        elif self._mode == "BLENDER":
-            self._start_blend_batch(folder)
-        elif self._mode == "PSD":
-            self._start_psd_batch(folder)
-        elif self._mode == "JPG":
-            self._start_jpg_batch(folder)
-        elif self._mode == "FBX":
-            self._start_fbx_batch(folder)
-        elif self._mode == "HIP":
-            self._start_hip_batch(folder)
         else:
-            self._start_sd_batch(folder)
+            self._start_mode_batch(self._mode, folder)
+
+    def _start_mode_batch(self, mode: str, folder: Path | None) -> None:
+        """한 가지 파일 형식의 썸네일을 생성합니다."""
+        if mode == "SP" and not self._check_capture_progs_before_batch():
+            return
+        options = self._prepare_runner_options(mode)
+        if options is None:
+            return
+
+        # 체크된 카드가 있으면 선택 파일만 처리 (재스캔 없음, 해시 무관 강제 실행)
+        infos        = self._grid.get_checked_infos()
+        changed_only = False
+        if not infos:
+            root = self._resolve_batch_root(folder)
+            if root is None:
+                return
+            self._set_mode(mode)
+            self._scan_and_display(root)
+            infos        = self._infos
+            changed_only = self._cfg.changed_only
+
+        targets = select_targets(infos, changed_only)
+        if not targets:
+            QMessageBox.information(self, "알림", MODES[mode].empty_message)
+            return
+
+        if mode == "SP" and not self._confirm_without_painter():
+            return
+        if MODES[mode].needs_wait:
+            options["capture_wait"] = self._pick_capture_wait()
+            if options["capture_wait"] is None:
+                return
+
+        runner  = self._create_runner(mode, infos, changed_only, **options)
+        summary = self._run_batch(runner, len(targets))
+        if summary is not None:
+            self._on_batch_done(mode, summary)
+
+    def _resolve_batch_root(self, folder: Path | None) -> Path | None:
+        root = folder or self._current_root or self._workspace
+        if root:
+            return root
+        picked = pick_directory(self, "작업 폴더 선택")
+        if not picked:
+            return None
+        self._load_workspace(Path(picked))
+        return Path(picked)
+
+    def _prepare_runner_options(self, mode: str) -> dict | None:
+        """모드별 외부 프로그램과 옵션을 확인합니다. 진행할 수 없으면 None."""
+        if mode == "SD":
+            if not self._sd_paths:
+                QMessageBox.warning(
+                    self, "오류",
+                    "SD 경로가 설정되지 않았습니다.\n환경 설정에서 경로를 지정해주세요.",
+                )
+                return None
+            thumbnail_mode = self._pick_sd_thumbnail_mode()
+            if thumbnail_mode is None:
+                return None
+            if thumbnail_mode == "3d" and not self._find_blender():
+                self._show_blender_install_message()
+                return None
+            return {"thumbnail_mode": thumbnail_mode}
+
+        if mode == "FBX":
+            blender_exe = self._find_blender()
+            if not blender_exe:
+                self._show_blender_install_message()
+                return None
+            return {"blender_exe": blender_exe}
+
+        if mode == "HIP":
+            houdini_exe = self._find_houdini()
+            if not houdini_exe and not self._confirm(
+                "Houdini 없음",
+                "Houdini 실행 파일을 찾을 수 없습니다.\n"
+                "설정 > 경로 설정에서 Houdini 경로를 지정하세요.\n\n"
+                "계속 진행하시겠습니까?",
+            ):
+                return None
+            return {"houdini_exe": houdini_exe}
+
+        return {}
+
+    def _create_runner(
+        self, mode: str, infos: list, changed_only: bool, *,
+        thumbnail_mode: str = "3d",
+        blender_exe: Path | None = None,
+        houdini_exe: Path | None = None,
+        capture_wait: float | None = None,
+    ):
+        common = {"changed_only": changed_only, "parent": self}
+        if mode == "SD":
+            return BatchRunner(infos, self._sd_paths, self._cfg,
+                               thumbnail_mode=thumbnail_mode, **common)
+        if mode == "SP":
+            return SPBatchRunner(infos, self._sp_paths, self._cfg,
+                                 save_project=False, capture_wait=capture_wait, **common)
+        if mode == "BLENDER":
+            return BlendBatchRunner(infos, None, self._cfg, **common)
+        if mode == "PSD":
+            return PSDThumbnailWorker(infos, self._cfg, **common)
+        if mode == "JPG":
+            return JPGThumbnailWorker(infos, self._cfg, **common)
+        if mode == "FBX":
+            return FBXThumbnailWorker(infos, blender_exe, self._cfg,
+                                      capture_wait=capture_wait, **common)
+        if mode == "HIP":
+            return HIPThumbnailWorker(infos, houdini_exe, self._cfg,
+                                      capture_wait=capture_wait, **common)
+        raise ValueError(f"지원하지 않는 모드: {mode}")
+
+    def _run_batch(self, runner, target_count: int):
+        """러너를 실행하고 진행 다이얼로그가 닫힐 때까지 기다린 뒤 요약을 반환합니다."""
+        summaries: list = []
+        progress = ProgressDialog(target_count, self)
+        self._runner, self._progress = runner, progress
+
+        runner.progress_updated.connect(progress.on_progress)
+        runner.file_completed.connect(progress.on_file_completed)
+        runner.file_completed.connect(self._on_file_done)
+        runner.batch_finished.connect(summaries.append)
+        runner.batch_finished.connect(progress.on_batch_finished)
+        runner.finished.connect(progress.on_runner_stopped)
+        progress.cancel_requested.connect(runner.cancel)
+
+        runner.start()
+        progress.exec()
+        runner.wait()
+        runner.deleteLater()
+        progress.deleteLater()
+        return summaries[0] if summaries else None
+
+    def _confirm(self, title: str, message: str) -> bool:
+        """예/아니오 경고창. 기본값은 아니오입니다."""
+        answer = QMessageBox.warning(
+            self, title, message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _confirm_without_painter(self) -> bool:
+        if self._sp_paths and self._sp_paths.has_app():
+            return True
+        return self._confirm(
+            "Substance Painter 없음",
+            "Substance Painter 실행 파일을 찾을 수 없습니다.\n"
+            "SP 없이는 뷰포트 캡처가 불가능하여 썸네일 생성이 실패합니다.\n\n"
+            "설정 > Substance Painter 탭에서 설치 경로를 지정하세요.\n\n"
+            "계속 진행하시겠습니까?",
+        )
 
     def _show_blender_install_message(self) -> None:
         QMessageBox.warning(
@@ -1232,132 +1087,61 @@ class MainWindow(QMainWindow):
             "이미 설치되어 있다면 설정 > 경로 설정에서 Blender 경로를 지정해주세요.",
         )
 
-    def _require_blender_for_thumbnail(self) -> Path | None:
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        if blender_exe and blender_exe.exists():
-            return blender_exe
-        self._show_blender_install_message()
-        return None
-
     def _start_all_batch(self) -> None:
         """ALL 모드: self._infos의 파일 타입별로 각 배치 러너를 순차 실행합니다."""
-        from collections import defaultdict
-
-        by_type: dict[str, list] = defaultdict(list)
-        for info in self._infos:
-            by_type[info.file_type].append(info)
-
-        screenshot_types = ("SPP", "FBX", "HIP")
-        needs_screenshot = any(t in by_type for t in screenshot_types)
-        if needs_screenshot and not self._check_capture_progs_before_batch():
-            return
+        by_mode = {
+            key: [i for i in self._infos if i.file_type == mode.file_type]
+            for key, mode in MODES.items()
+        }
+        by_mode = {key: infos for key, infos in by_mode.items() if infos}
 
         capture_wait = None
-        if needs_screenshot:
+        if any(MODES[key].needs_wait for key in by_mode):
+            if not self._check_capture_progs_before_batch():
+                return
             capture_wait = self._pick_capture_wait()
             if capture_wait is None:
                 return
 
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        houdini_exe = find_houdini(getattr(self._cfg, "houdini_path", ""))
-        blender_needed = False
-        for file_type in ("SBS", "FBX"):
-            infos = by_type.get(file_type, [])
-            if any(not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail for i in infos):
-                blender_needed = True
-                break
-        if blender_needed and (not blender_exe or not blender_exe.exists()):
+        changed_only = self._cfg.changed_only
+        blender_exe  = self._find_blender()
+        houdini_exe  = self._find_houdini()
+        blender_needed = any(
+            select_targets(by_mode.get(key, []), changed_only) for key in ("SD", "FBX")
+        )
+        if blender_needed and not blender_exe:
             self._show_blender_install_message()
             return
 
+        # 필요한 프로그램이 없는 형식은 건너뜀
+        available = {
+            "SP":  bool(self._sp_paths and self._sp_paths.has_app()),
+            "SD":  bool(self._sd_paths),
+            "FBX": bool(blender_exe),
+            "HIP": bool(houdini_exe),
+        }
         summaries: dict[str, object] = {}
+        for key, infos in by_mode.items():
+            targets = select_targets(infos, changed_only)
+            if not targets or not available.get(key, True):
+                continue
+            runner = self._create_runner(
+                key, infos, changed_only, blender_exe=blender_exe,
+                houdini_exe=houdini_exe, capture_wait=capture_wait,
+            )
+            summary = self._run_batch(runner, len(targets))
+            if summary is not None:
+                summaries[MODES[key].file_type] = summary
+            if self._progress.cancelled:
+                break   # 취소하면 남은 형식도 처리하지 않음
 
-        def _run_runner(infos: list, runner, on_file_done) -> object | None:
-            targets = [i for i in infos if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail]
-            if not targets:
-                return None
-            result_box: list = [None]
-
-            def _on_done(summary):
-                result_box[0] = summary
-
-            self._progress = ProgressDialog(len(targets), self)
-            self._runner = runner
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(on_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(_on_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return result_box[0]
-
-        if "SPP" in by_type and self._sp_paths and self._sp_paths.has_app():
-            runner = SPBatchRunner(by_type["SPP"], self._sp_paths, self._cfg,
-                                   changed_only=self._cfg.changed_only,
-                                   save_project=False,
-                                   capture_wait=capture_wait, parent=self)
-            s = _run_runner(by_type["SPP"], runner, self._on_sp_file_done)
-            if s is not None:
-                summaries["SPP"] = s
-
-        if "SBS" in by_type and self._sd_paths:
-            runner = BatchRunner(by_type["SBS"], self._sd_paths, self._cfg,
-                                 changed_only=self._cfg.changed_only, parent=self)
-            s = _run_runner(by_type["SBS"], runner, self._on_file_done)
-            if s is not None:
-                summaries["SBS"] = s
-
-        if "BLEND" in by_type:
-            runner = BlendBatchRunner(by_type["BLEND"], None, self._cfg,
-                                      changed_only=self._cfg.changed_only, parent=self)
-            s = _run_runner(by_type["BLEND"], runner, self._on_blend_file_done)
-            if s is not None:
-                summaries["BLEND"] = s
-
-        if "PSD" in by_type:
-            runner = PSDThumbnailWorker(by_type["PSD"], self._cfg,
-                                        changed_only=self._cfg.changed_only, parent=self)
-            s = _run_runner(by_type["PSD"], runner, self._on_psd_file_done)
-            if s is not None:
-                summaries["PSD"] = s
-
-        if "JPG" in by_type:
-            runner = JPGThumbnailWorker(by_type["JPG"], self._cfg,
-                                        changed_only=self._cfg.changed_only, parent=self)
-            s = _run_runner(by_type["JPG"], runner, self._on_jpg_file_done)
-            if s is not None:
-                summaries["JPG"] = s
-
-        if "FBX" in by_type and blender_exe and blender_exe.exists():
-            runner = FBXThumbnailWorker(by_type["FBX"], blender_exe, self._cfg,
-                                        changed_only=self._cfg.changed_only,
-                                        capture_wait=capture_wait, parent=self)
-            s = _run_runner(by_type["FBX"], runner, self._on_fbx_file_done)
-            if s is not None:
-                summaries["FBX"] = s
-
-        if "HIP" in by_type and houdini_exe and houdini_exe.exists():
-            runner = HIPThumbnailWorker(by_type["HIP"], houdini_exe, self._cfg,
-                                        changed_only=self._cfg.changed_only,
-                                        capture_wait=capture_wait, parent=self)
-            s = _run_runner(by_type["HIP"], runner, self._on_hip_file_done)
-            if s is not None:
-                summaries["HIP"] = s
-
-        # 전체 재스캔 후 그리드 갱신
-        root = self._current_root or self._workspace
-        if root:
-            self._set_mode("ALL")
-            self._scan_all_and_display(root)
+        self._refresh()
 
         if summaries:
-            lines = []
-            for t, s in summaries.items():
-                lines.append(
-                    f"  {t}: 성공 {s.success}개 / 건너뜀 {s.skipped}개 / 실패 {s.failed}개"
-                )
+            lines = [
+                f"  {t}: 성공 {s.success}개 / 건너뜀 {s.skipped}개 / 실패 {s.failed}개"
+                for t, s in summaries.items()
+            ]
             QMessageBox.information(self, "전체 처리 완료",
                                     "썸네일 생성 결과:\n" + "\n".join(lines))
         else:
@@ -1365,664 +1149,49 @@ class MainWindow(QMainWindow):
                                     "처리할 파일이 없거나 모두 최신 상태입니다.\n"
                                     "재생성이 필요하면 '해시 초기화'를 실행하세요.")
 
-    def _start_sd_batch(self, folder: Path | None = None) -> None:
-        if not self._sd_paths:
-            QMessageBox.warning(self, "오류", "SD 경로가 설정되지 않았습니다.\n환경 설정에서 경로를 지정해주세요.")
+    # ── 배치 완료 콜백 ────────────────────────────
+    def _on_file_done(self, result) -> None:
+        """파일 하나가 끝날 때마다 카드를 갱신합니다 (모든 러너 공용)."""
+        if not result.is_success or not result.thumbnail_path:
             return
-
-        thumbnail_mode = self._pick_sd_thumbnail_mode()
-        if thumbnail_mode is None:
-            return
-        if thumbnail_mode == "3d" and self._require_blender_for_thumbnail() is None:
-            return
-
-        # 체크된 카드가 있으면 선택 파일만 처리 (재스캔 없음, 해시 무관 강제 실행)
-        checked = self._grid.get_checked_infos()
-        if checked:
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = BatchRunner(
-                checked, self._sd_paths, self._cfg,
-                changed_only=False, thumbnail_mode=thumbnail_mode, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("SD")
-        self._scan_and_display(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "변경된 파일이 없습니다.\n'전체 재렌더링'을 원하시면 해시를 초기화하세요.",
-            )
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = BatchRunner(
-            self._infos, self._sd_paths, self._cfg,
-            changed_only=self._cfg.changed_only, thumbnail_mode=thumbnail_mode, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-
-        self._runner.start()
-        self._progress.exec()
-
-    def _start_sp_batch(self, folder: Path | None = None) -> None:
-        # 체크된 카드가 있으면 선택 파일만 처리 (재스캔 없음, 해시 무관 강제 실행)
-        checked = self._grid.get_checked_infos()
-        if checked:
-            capture_wait = self._pick_capture_wait()
-            if capture_wait is None:
-                return
-            if not self._sp_paths or not self._sp_paths.has_app():
-                answer = QMessageBox.warning(
-                    self, "Substance Painter 없음",
-                    "Substance Painter 실행 파일을 찾을 수 없습니다.\n"
-                    "SP 없이는 뷰포트 캡처가 불가능하여 썸네일 생성이 실패합니다.\n\n"
-                    "설정 > Substance Painter 탭에서 설치 경로를 지정하세요.\n\n"
-                    "계속 진행하시겠습니까?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = SPBatchRunner(
-                checked, self._sp_paths, self._cfg,
-                changed_only=False, save_project=False,
-                capture_wait=capture_wait, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_sp_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_sp_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("SP")
-        self._scan_and_display_sp(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 SPP 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 캡처하려면 컨텍스트 메뉴 또는 툴바에서\n"
-                "'해시 초기화'를 실행하세요.\n"
-                "(SP 모드에서는 _preview.png 도 함께 삭제됩니다)",
-            )
-            return
-
-        if not self._sp_paths or not self._sp_paths.has_app():
-            answer = QMessageBox.warning(
-                self, "Substance Painter 없음",
-                "Substance Painter 실행 파일을 찾을 수 없습니다.\n"
-                "SP 없이는 뷰포트 캡처가 불가능하여 썸네일 생성이 실패합니다.\n\n"
-                "설정 > Substance Painter 탭에서 설치 경로를 지정하세요.\n\n"
-                "계속 진행하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-        capture_wait = self._pick_capture_wait()
-        if capture_wait is None:
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = SPBatchRunner(
-            self._infos, self._sp_paths, self._cfg,
-            changed_only=self._cfg.changed_only,
-            save_project=False, capture_wait=capture_wait, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_sp_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_sp_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-
-        self._runner.start()
-        self._progress.exec()
-
-    # ── BLENDER 배치 ──────────────────────────────
-    def _start_blend_batch(self, folder: Path | None = None) -> None:
-        blender_exe = None
-
-        # 체크된 카드가 있으면 선택 파일만 처리
-        checked = self._grid.get_checked_infos()
-        if checked:
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = BlendBatchRunner(
-                checked, blender_exe, self._cfg,
-                changed_only=False, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_blend_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_blend_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("BLENDER")
-        self._scan_and_display_blender(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 .blend 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 생성하려면 '해시 초기화'를 실행하세요.",
-            )
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = BlendBatchRunner(
-            self._infos, blender_exe, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_blend_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_blend_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-        self._runner.start()
-        self._progress.exec()
-
-    # ── PSD 배치 ──────────────────────────────────
-    def _start_psd_batch(self, folder: Path | None = None) -> None:
-        checked = self._grid.get_checked_infos()
-        if checked:
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = PSDThumbnailWorker(
-                checked, self._cfg, changed_only=False, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_psd_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_psd_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("PSD")
-        self._scan_and_display_psd(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 PSD 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 생성하려면 '해시 초기화'를 실행하세요.",
-            )
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = PSDThumbnailWorker(
-            self._infos, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_psd_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_psd_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-        self._runner.start()
-        self._progress.exec()
-
-    # ── JPG 배치 ──────────────────────────────────
-    def _start_jpg_batch(self, folder: Path | None = None) -> None:
-        checked = self._grid.get_checked_infos()
-        if checked:
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = JPGThumbnailWorker(
-                checked, self._cfg, changed_only=False, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_jpg_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_jpg_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("JPG")
-        self._scan_and_display_jpg(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 JPG 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 생성하려면 '해시 초기화'를 실행하세요.",
-            )
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = JPGThumbnailWorker(
-            self._infos, self._cfg,
-            changed_only=self._cfg.changed_only, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_jpg_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_jpg_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-        self._runner.start()
-        self._progress.exec()
-
-    # ── FBX 배치 ──────────────────────────────────
-    def _start_fbx_batch(self, folder: Path | None = None) -> None:
-        blender_exe = find_blender(getattr(self._cfg, "blender_path", ""))
-        if not blender_exe or not blender_exe.exists():
-            self._show_blender_install_message()
-            return
-
-        checked = self._grid.get_checked_infos()
-        if checked:
-            capture_wait = self._pick_capture_wait()
-            if capture_wait is None:
-                return
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = FBXThumbnailWorker(
-                checked, blender_exe, self._cfg,
-                changed_only=False, capture_wait=capture_wait, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_fbx_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_fbx_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("FBX")
-        self._scan_and_display_fbx(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 FBX 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 생성하려면 '해시 초기화'를 실행하세요.",
-            )
-            return
-
-        capture_wait = self._pick_capture_wait()
-        if capture_wait is None:
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = FBXThumbnailWorker(
-            self._infos, blender_exe, self._cfg,
-            changed_only=self._cfg.changed_only,
-            capture_wait=capture_wait, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_fbx_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_fbx_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-        self._runner.start()
-        self._progress.exec()
-
-    def _on_fbx_file_done(self, result: FBXFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_fbx_batch_done(self, summary: FBXSummary) -> None:
-        self._scan_and_display_fbx(self._current_root or self._workspace or Path("."))
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        QMessageBox.information(
-            self, "FBX 썸네일 생성 완료",
-            f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
-            f"소요 시간: {summary.elapsed_seconds:.1f}초",
-        )
-
-    # ── HIP 배치 ──────────────────────────────────
-    def _start_hip_batch(self, folder: Path | None = None) -> None:
-        houdini_exe = find_houdini(getattr(self._cfg, "houdini_path", ""))
-        if not houdini_exe or not houdini_exe.exists():
-            answer = QMessageBox.warning(
-                self, "Houdini 없음",
-                "Houdini 실행 파일을 찾을 수 없습니다.\n"
-                "설정 > 경로 설정에서 Houdini 경로를 지정하세요.\n\n"
-                "계속 진행하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-        checked = self._grid.get_checked_infos()
-        if checked:
-            capture_wait = self._pick_capture_wait()
-            if capture_wait is None:
-                return
-            self._progress = ProgressDialog(len(checked), self)
-            self._runner   = HIPThumbnailWorker(
-                checked, houdini_exe, self._cfg,
-                changed_only=False, capture_wait=capture_wait, parent=self,
-            )
-            self._runner.progress_updated.connect(self._progress.on_progress)
-            self._runner.file_completed.connect(self._progress.on_file_completed)
-            self._runner.file_completed.connect(self._on_hip_file_done)
-            self._runner.batch_finished.connect(self._progress.on_batch_finished)
-            self._runner.batch_finished.connect(self._on_hip_batch_done)
-            self._progress.rejected.connect(self._runner.cancel)
-            self._runner.start()
-            self._progress.exec()
-            return
-
-        root = folder or self._current_root or self._workspace
-        if not root:
-            from utils.file_ops import pick_directory
-            picked = pick_directory(self, "작업 폴더 선택")
-            if not picked:
-                return
-            root = Path(picked)
-            self._load_workspace(root)
-
-        self._set_mode("HIP")
-        self._scan_and_display_hip(root)
-
-        targets = [
-            i for i in self._infos
-            if not self._cfg.changed_only or i.hash_changed or not i.has_thumbnail
-        ]
-        if not targets:
-            QMessageBox.information(
-                self, "알림",
-                "처리할 HIP 파일이 없습니다.\n\n"
-                "이미 썸네일이 있는 파일은 건너뜁니다.\n"
-                "다시 생성하려면 '해시 초기화'를 실행하세요.",
-            )
-            return
-
-        capture_wait = self._pick_capture_wait()
-        if capture_wait is None:
-            return
-
-        self._progress = ProgressDialog(len(targets), self)
-        self._runner   = HIPThumbnailWorker(
-            self._infos, houdini_exe, self._cfg,
-            changed_only=self._cfg.changed_only,
-            capture_wait=capture_wait, parent=self,
-        )
-        self._runner.progress_updated.connect(self._progress.on_progress)
-        self._runner.file_completed.connect(self._progress.on_file_completed)
-        self._runner.file_completed.connect(self._on_hip_file_done)
-        self._runner.batch_finished.connect(self._progress.on_batch_finished)
-        self._runner.batch_finished.connect(self._on_hip_batch_done)
-        self._progress.rejected.connect(self._runner.cancel)
-        self._runner.start()
-        self._progress.exec()
-
-    def _on_hip_file_done(self, result: HIPFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_hip_batch_done(self, summary: HIPSummary) -> None:
-        self._scan_and_display_hip(self._current_root or self._workspace or Path("."))
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        QMessageBox.information(
-            self, "HIP 썸네일 생성 완료",
-            f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
-            f"소요 시간: {summary.elapsed_seconds:.1f}초",
-        )
-
-    def _on_jpg_file_done(self, result: JPGFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_jpg_batch_done(self, summary: JPGSummary) -> None:
-        self._scan_and_display_jpg(self._current_root or self._workspace or Path("."))
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        QMessageBox.information(
-            self, "JPG 썸네일 생성 완료",
-            f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
-            f"소요 시간: {summary.elapsed_seconds:.1f}초",
-        )
-
-    def _on_psd_file_done(self, result: PSDFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_psd_batch_done(self, summary: PSDSummary) -> None:
-        self._scan_and_display_psd(self._current_root or self._workspace or Path("."))
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        QMessageBox.information(
-            self, "PSD 썸네일 생성 완료",
-            f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
-            f"소요 시간: {summary.elapsed_seconds:.1f}초",
-        )
-
-    def _on_blend_file_done(self, result: BlendFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_blend_batch_done(self, summary: BlendBatchSummary) -> None:
-        self._scan_and_display_blender(self._current_root or self._workspace or Path("."))
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        QMessageBox.information(
-            self, "Blend 썸네일 생성 완료",
-            f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
-            f"소요 시간: {summary.elapsed_seconds:.1f}초",
-        )
-
-    # ── SD 배치 완료 콜백 ────────────────────────
-    def _on_file_done(self, result: FileResult) -> None:
-        if result.is_success:
-            from dataclasses import replace
-            updated = replace(
-                result.info,
-                thumbnail_path = result.thumbnail_path,
-                sbsar_path     = result.sbsar_path,
-            )
-            self._grid.refresh_card(updated)
-
-    def _on_batch_done(self, summary: BatchSummary) -> None:
-        workspace   = self._workspace or self._current_root or Path(".")
-        failed_txt  = save_failed_txt(summary, workspace)
-        save_report_json(summary, workspace)
+        changes = {"thumbnail_path": result.thumbnail_path, "hash_changed": False}
+        if getattr(result, "sbsar_path", None):
+            changes["sbsar_path"] = result.sbsar_path
+        self._grid.refresh_card(replace(result.info, **changes))
+
+    def _on_batch_done(self, mode: str, summary) -> None:
+        workspace = self._workspace or self._current_root or Path(".")
+        failed_txt = None
+        if mode == "SD":
+            failed_txt = save_failed_txt(summary, workspace)
+            save_report_json(summary, workspace)
+        elif mode == "SP":
+            self._save_sp_report(summary, workspace)
 
         self._scan_and_display(self._current_root or workspace)
 
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(
-                    result.info,
-                    thumbnail_path = result.thumbnail_path,
-                    sbsar_path     = result.sbsar_path,
-                )
-                self._grid.refresh_card(updated)
+        if mode == "SD":
+            SummaryDialog(summary, failed_txt, workspace, self).exec()
+        elif mode == "SP":
+            self._show_sp_summary(summary)
+        else:
+            QMessageBox.information(
+                self, f"{MODES[mode].file_type} 썸네일 생성 완료",
+                f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  실패: {summary.failed}개\n"
+                f"소요 시간: {summary.elapsed_seconds:.1f}초",
+            )
 
-        dlg = SummaryDialog(summary, failed_txt, workspace, self)
-        dlg.exec()
-
-    # ── SP 배치 완료 콜백 ────────────────────────
-    def _on_sp_file_done(self, result: SPFileResult) -> None:
-        if result.is_success and result.thumbnail_path:
-            from dataclasses import replace
-            updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-            self._grid.refresh_card(updated)
-
-    def _on_sp_batch_done(self, summary: SPBatchSummary) -> None:
-        workspace = self._workspace or self._current_root or Path(".")
-        self._save_sp_report(summary, workspace)
-
-        self._scan_and_display_sp(self._current_root or workspace)
-
-        from dataclasses import replace
-        for result in summary.results:
-            if result.is_success and result.thumbnail_path:
-                updated = replace(result.info, thumbnail_path=result.thumbnail_path)
-                self._grid.refresh_card(updated)
-
-        ok    = summary.success
-        skip  = summary.skipped
-        fail  = summary.failed
-        blank = summary.blank_removed
-
+    def _show_sp_summary(self, summary: SPBatchSummary) -> None:
         # SP 헤드리스 미지원 여부 감지
-        headless_unsupported = fail > 0 and all(
+        headless_unsupported = summary.failed > 0 and all(
             "헤드리스 미지원" in (r.error_msg or "")
             for r in summary.results
             if not r.is_success and r.status.name == "FAILED_RENDER"
         )
-
         if headless_unsupported:
             QMessageBox.warning(
                 self, "SP 썸네일 생성 실패",
-                f"실패: {fail}개  (ZIP 내 썸네일 없음)\n\n"
+                f"실패: {summary.failed}개  (ZIP 내 썸네일 없음)\n\n"
                 "SPP 파일에 내장 썸네일이 없어 자동 생성에 실패했습니다.\n\n"
                 "해결 방법:\n"
                 "• SP에서 각 프로젝트를 열고 저장(Ctrl+S)하면\n"
@@ -2031,7 +1200,8 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(
                 self, "SP 썸네일 생성 완료",
-                f"성공: {ok}개  |  건너뜀: {skip}개  |  실패: {fail}개  |  불량: {blank}개\n"
+                f"성공: {summary.success}개  |  건너뜀: {summary.skipped}개  |  "
+                f"실패: {summary.failed}개  |  불량: {summary.blank_removed}개\n"
                 f"소요 시간: {summary.elapsed_seconds:.1f}초",
             )
 
@@ -2071,263 +1241,128 @@ class MainWindow(QMainWindow):
 
     # ── 해시 초기화 ───────────────────────────────
     def _reset_hashes_toolbar(self) -> None:
-        checked = self._grid.get_checked_infos()
-
         # 체크된 항목이 없으면 마지막 클릭 카드를 단일 대상으로 사용
+        checked = self._grid.get_checked_infos()
         targets = checked or ([self._last_clicked_info] if self._last_clicked_info else [])
-
         if targets:
-            if len(targets) == 1:
-                name = targets[0].sbs_path.name
-                msg  = (f"'{name}'의 SHA-256 해시를 삭제합니다.\n\n"
-                        "⚠ 해당 파일이 '변경됨'으로 처리되어\n"
-                        "다음 썸네일 생성 시 다시 렌더링됩니다.\n\n"
-                        "계속하시겠습니까?")
-            else:
-                msg  = (f"체크된 {len(targets)}개 파일의 SHA-256 해시를 삭제합니다.\n\n"
-                        "⚠ 해당 파일이 '변경됨'으로 처리되어\n"
-                        "다음 썸네일 생성 시 다시 렌더링됩니다.\n\n"
-                        "계속하시겠습니까?")
-            answer = QMessageBox.warning(
-                self, "해시 초기화 확인", msg,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-            from dataclasses import replace as _dc_replace
-            count = 0
-            for info in targets:
-                if info.hash_path.exists():
-                    info.hash_path.unlink(missing_ok=True)
-                    count += 1
-                # SP / BLENDER / PSD / JPG 모드: _preview.png 썸네일도 함께 삭제
-                if self._mode in ("SP", "BLENDER", "PSD", "JPG", "FBX", "HIP"):
-                    preview = info.sbs_path.parent / f"{info.sbs_path.stem}_preview.png"
-                    if preview.exists():
-                        preview.unlink(missing_ok=True)
-                        count += 1
-
-                # 카드 즉시 갱신 — 재스캔 없이 hash_changed=True, thumbnail 숨김 반영
-                updated = _dc_replace(info, hash_changed=True, thumbnail_path=None)
-                for i, item in enumerate(self._infos):
-                    if item.sbs_path == info.sbs_path:
-                        self._infos[i] = updated
-                        break
-                if self._last_clicked_info and self._last_clicked_info.sbs_path == info.sbs_path:
-                    self._last_clicked_info = updated
-                self._grid.refresh_card(updated)
-
-            if self._mode == "ALL":
-                self._refresh()
+            self._reset_hashes_of(targets)
             if checked:
                 self._grid.clear_checks()
-            label = "해시/썸네일" if self._mode in ("SP", "BLENDER", "PSD", "JPG", "FBX", "HIP") else "해시"
-            self._status_label.setText(f"해시 초기화 완료: {count}개 삭제")
-        else:
-            root = self._current_root or self._workspace
-            if not root:
-                QMessageBox.warning(
-                    self, "작업 폴더 없음",
-                    "먼저 작업 폴더를 선택하거나 파일을 검색하세요.",
-                )
-                return
+            return
 
-            if self._mode == "SP":
-                msg = (
-                    "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n\n"
-                    "⚠ 초기화 후에는 모든 SPP 파일이 '미처리' 상태가 되어\n"
-                    "다음 썸네일 생성 시 SP를 통해 전체 재생성합니다.\n\n"
-                    "계속하시겠습니까?"
-                )
-            elif self._mode == "PSD":
-                msg = (
-                    "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n\n"
-                    "⚠ 초기화 후에는 모든 PSD 파일이 '미처리' 상태가 되어\n"
-                    "다음 썸네일 생성 시 전체 재생성합니다.\n\n"
-                    "계속하시겠습니까?"
-                )
-            elif self._mode == "JPG":
-                msg = (
-                    "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n\n"
-                    "⚠ 초기화 후에는 모든 JPG 파일이 '미처리' 상태가 되어\n"
-                    "다음 썸네일 생성 시 전체 재생성합니다.\n\n"
-                    "계속하시겠습니까?"
-                )
-            elif self._mode == "FBX":
-                msg = (
-                    "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n\n"
-                    "⚠ 초기화 후에는 모든 FBX 파일이 '미처리' 상태가 되어\n"
-                    "다음 썸네일 생성 시 Blender로 전체 재렌더링합니다.\n\n"
-                    "계속하시겠습니까?"
-                )
-            else:
-                msg = (
-                    "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n\n"
-                    "⚠ 초기화 후에는 모든 파일이 '변경됨'으로 처리되어\n"
-                    "다음 썸네일 생성 시 전체 파일을 다시 렌더링합니다.\n\n"
-                    "계속하시겠습니까?"
-                )
-            answer = QMessageBox.warning(
-                self, "해시 초기화 확인", msg,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+        root = self._current_root or self._workspace
+        if not root:
+            QMessageBox.warning(
+                self, "작업 폴더 없음",
+                "먼저 작업 폴더를 선택하거나 파일을 검색하세요.",
             )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
+            return
+        if self._confirm(
+            "해시 초기화 확인",
+            "SHA-256 해시 파일과 _preview.png 썸네일을 모두 삭제합니다.\n"
+            f"대상: '{root.name}' 하위의 모든 파일 형식\n\n"
+            "⚠ 직접 등록한 썸네일도 함께 삭제되며,\n"
+            f"다음 썸네일 생성 시 {self._regenerate_hint()}\n\n"
+            "계속하시겠습니까?",
+        ):
             self._reset_hashes_in(root)
 
-    def _delete_textures_toolbar(self) -> None:
-        """선택한 파일의 Textures 폴더를 삭제합니다. 선택 없으면 현재 폴더 전체 대상."""
-        import shutil
+    def _regenerate_hint(self) -> str:
+        if self._mode == ALL_MODE:
+            return "전체 파일을 다시 처리합니다."
+        return MODES[self._mode].regenerate_hint
 
-        checked = self._grid.get_checked_infos()
+    def _reset_hashes_of(self, targets: list) -> None:
+        """선택한 파일의 해시를 삭제합니다. SBS 이외의 형식은 썸네일도 함께 삭제합니다."""
+        with_preview = any(i.file_type != "SBS" for i in targets)
+        label = "해시/썸네일" if with_preview else "해시"
+        name  = f"'{targets[0].sbs_path.name}'" if len(targets) == 1 else f"선택한 {len(targets)}개 파일"
+        extra = "SBS 이외의 파일은 썸네일(_preview.png)도 함께 삭제합니다.\n" if with_preview else ""
+        if not self._confirm(
+            "해시 초기화 확인",
+            f"{name}의 SHA-256 해시를 삭제합니다.\n{extra}\n"
+            "⚠ 해당 파일이 '변경됨'으로 처리되어\n"
+            "다음 썸네일 생성 시 다시 렌더링됩니다.\n\n"
+            "계속하시겠습니까?",
+        ):
+            return
 
-        if checked:
-            # 선택된 파일 옆 Textures 폴더만 수집
-            folders: list[Path] = []
-            for info in checked:
-                tex_dir = getattr(info, "textures_dir", None) or (info.sbs_path.parent / "Textures")
-                if isinstance(tex_dir, Path) and tex_dir.is_dir():
-                    folders.append(tex_dir)
-
-            if not folders:
-                QMessageBox.information(
-                    self, "알림",
-                    "선택한 파일 옆에 Textures 폴더가 없습니다.",
-                )
-                return
-
-            preview_lines = "\n".join(
-                f"• {f.parent.name}/Textures/" for f in folders[:10]
-            )
-            if len(folders) > 10:
-                preview_lines += f"\n  … 외 {len(folders) - 10}개"
-
-            answer = QMessageBox.warning(
-                self, "텍스처 삭제 확인",
-                f"아래 {len(folders)}개 Textures 폴더를 삭제합니다:\n\n"
-                f"{preview_lines}\n\n"
-                "⚠ 이 작업은 되돌릴 수 없습니다.\n계속하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-            count = 0
-            for tex_dir in folders:
-                try:
-                    shutil.rmtree(tex_dir)
+        count = 0
+        for info in targets:
+            paths = [info.hash_path]
+            if info.file_type != "SBS" and info.thumbnail_path:
+                paths.append(info.thumbnail_path)
+            for path in paths:
+                if path.exists():
+                    path.unlink(missing_ok=True)
                     count += 1
-                except Exception:
-                    pass
-
-            self._grid.clear_checks()
-            self._status_label.setText(f"텍스처 삭제 완료: {count}개 폴더 삭제")
-
-        else:
-            # 선택 없음 → 현재 폴더 전체 Textures 폴더 재귀 탐색
-            root = self._current_root or self._workspace
-            if not root:
-                QMessageBox.warning(
-                    self, "작업 폴더 없음",
-                    "먼저 작업 폴더를 선택하거나 파일을 검색하세요.",
-                )
-                return
-
-            folders = [p for p in root.rglob("Textures") if p.is_dir()]
-
-            if not folders:
-                QMessageBox.information(
-                    self, "알림",
-                    f"'{root.name}' 하위에 Textures 폴더가 없습니다.",
-                )
-                return
-
-            answer = QMessageBox.warning(
-                self, "텍스처 삭제 확인",
-                f"'{root.name}' 하위의 Textures 폴더 {len(folders)}개를 모두 삭제합니다.\n\n"
-                "⚠ 이 작업은 되돌릴 수 없습니다.\n계속하시겠습니까?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-            count = 0
-            for tex_dir in folders:
-                try:
-                    shutil.rmtree(tex_dir)
-                    count += 1
-                except Exception:
-                    pass
-
-            self._status_label.setText(f"텍스처 삭제 완료: {count}개 폴더 삭제")
+            # 재스캔 없이 카드 즉시 갱신
+            self._replace_info(replace(info, hash_changed=True, thumbnail_path=None))
+        self._status_label.setText(f"{label} 초기화 완료: {count}개 삭제")
 
     def _reset_hashes_in(self, folder: Path) -> None:
         hash_count = delete_hashes_in_folder(folder)
         prev_count = delete_sp_previews_in_folder(folder)
-        if self._mode == "SP":
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
-                "다시 '썸네일 생성'을 실행하면 SP에서 새로 캡처합니다.",
-            )
-        elif self._mode == "PSD":
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
-                "다시 '썸네일 생성'을 실행하면 PSD에서 새로 추출합니다.",
-            )
-        elif self._mode == "JPG":
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
-                "다시 '썸네일 생성'을 실행하면 JPG에서 새로 추출합니다.",
-            )
-        elif self._mode == "FBX":
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
-                "다시 '썸네일 생성'을 실행하면 Blender로 재렌더링합니다.",
-            )
-        elif self._mode == "HIP":
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
-                "다시 '썸네일 생성'을 실행하면 Houdini로 재렌더링합니다.",
-            )
-        else:
-            QMessageBox.information(
-                self, "완료",
-                f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.",
-            )
+        QMessageBox.information(
+            self, "완료",
+            f"해시 {hash_count}개, 썸네일(_preview.png) {prev_count}개를 삭제했습니다.\n"
+            f"다시 '썸네일 생성'을 실행하면 {self._regenerate_hint()}",
+        )
         self._current_root = folder
         self._refresh()
+
+    def _delete_textures_toolbar(self) -> None:
+        """선택한 파일의 Textures 폴더를 삭제합니다. 선택 없으면 현재 폴더 전체 대상."""
+        checked = self._grid.get_checked_infos()
+        if checked:
+            candidates = [
+                getattr(i, "textures_dir", None) or i.sbs_path.parent / "Textures"
+                for i in checked
+            ]
+            # 같은 폴더의 파일들은 Textures 폴더를 공유하므로 중복 제거
+            folders = [p for p in dict.fromkeys(candidates) if p.is_dir()]
+            empty   = "선택한 파일 옆에 Textures 폴더가 없습니다."
+            listing = "\n".join(f"• {f.parent.name}/{f.name}/" for f in folders[:10])
+            if len(folders) > 10:
+                listing += f"\n  … 외 {len(folders) - 10}개"
+            question = f"아래 {len(folders)}개 Textures 폴더를 삭제합니다:\n\n{listing}"
+        else:
+            root = self._current_root or self._workspace
+            if not root:
+                QMessageBox.warning(
+                    self, "작업 폴더 없음",
+                    "먼저 작업 폴더를 선택하거나 파일을 검색하세요.",
+                )
+                return
+            folders  = [p for p in root.rglob("Textures") if p.is_dir()]
+            empty    = f"'{root.name}' 하위에 Textures 폴더가 없습니다."
+            question = f"'{root.name}' 하위의 Textures 폴더 {len(folders)}개를 모두 삭제합니다."
+
+        if not folders:
+            QMessageBox.information(self, "알림", empty)
+            return
+        if not self._confirm(
+            "텍스처 삭제 확인",
+            f"{question}\n\n⚠ 이 작업은 되돌릴 수 없습니다.\n계속하시겠습니까?",
+        ):
+            return
+
+        count = 0
+        for folder in folders:
+            try:
+                shutil.rmtree(folder)
+                count += 1
+            except OSError:
+                pass
+        if checked:
+            self._grid.clear_checks()
+        self._status_label.setText(f"텍스처 삭제 완료: {count}개 폴더 삭제")
 
     # ── 새로 고침 ─────────────────────────────────
     def _refresh(self) -> None:
         root = self._current_root or self._workspace
         if root:
-            if self._mode == "ALL":
-                self._scan_all_and_display(root)
-            elif self._mode == "SP":
-                self._scan_and_display_sp(root)
-            elif self._mode == "BLENDER":
-                self._scan_and_display_blender(root)
-            elif self._mode == "PSD":
-                self._scan_and_display_psd(root)
-            elif self._mode == "JPG":
-                self._scan_and_display_jpg(root)
-            elif self._mode == "FBX":
-                self._scan_and_display_fbx(root)
-            elif self._mode == "HIP":
-                self._scan_and_display_hip(root)
-            else:
-                self._scan_and_display(root)
+            self._scan_and_display(root)
 
     # ── 썸네일 크기 슬라이더 ──────────────────────
     def _on_card_size_changed(self, value: int) -> None:
@@ -2353,7 +1388,6 @@ class MainWindow(QMainWindow):
     def _on_rating_changed(self, info, stars: int) -> None:
         """카드 별점 변경 시 self._infos 내 해당 항목을 갱신하고 필터 재적용.
         별점을 0으로 해제하면 min_rating 필터도 초기화해 전체를 표시한다."""
-        from dataclasses import replace
         for i, item in enumerate(self._infos):
             if item.sbs_path == info.sbs_path:
                 self._infos[i] = replace(item, rating=stars)
@@ -2448,27 +1482,16 @@ class MainWindow(QMainWindow):
     def _on_favorite_file_requested(self, path: Path) -> None:
         """즐겨찾기 패널 클릭 → 해당 파일이 속한 폴더로 이동 후 그 파일만 표시."""
         if not path.exists():
-            from PySide6.QtWidgets import QMessageBox
             QMessageBox.warning(self, "파일 없음", f"파일을 찾을 수 없습니다:\n{path}")
             self._folder_tree.refresh_favorites()
             return
         folder = path.parent
         self._current_root = folder
-        # 해당 폴더를 스캔하고 해당 파일만 필터링
-        if self._mode == "SP":
-            self._scan_and_display_sp(folder)
-        elif self._mode == "BLENDER":
-            self._scan_and_display_blender(folder)
-        elif self._mode == "PSD":
-            self._scan_and_display_psd(folder)
-        elif self._mode == "JPG":
-            self._scan_and_display_jpg(folder)
-        elif self._mode == "FBX":
-            self._scan_and_display_fbx(folder)
-        elif self._mode == "HIP":
-            self._scan_and_display_hip(folder)
-        else:
-            self._scan_and_display(folder)
+        # 파일 형식에 맞는 모드로 폴더를 스캔 (전체 모드는 그대로 유지)
+        mode = mode_for_path(path)
+        if mode and self._mode != ALL_MODE:
+            self._set_mode(mode.key)
+        self._scan_and_display(folder)
         # 파일명으로 검색 필터 적용
         self._search.setText(path.stem)
 
@@ -2486,11 +1509,6 @@ class MainWindow(QMainWindow):
             return True
 
         names = "\n  • ".join(d for _, _, d in procs)
-        from PySide6.QtWidgets import QMessageBox
-        btn_stop  = QMessageBox.StandardButton.Yes
-        btn_skip  = QMessageBox.StandardButton.Ignore
-        btn_cancel = QMessageBox.StandardButton.Cancel
-
         msg = QMessageBox(self)
         msg.setWindowTitle("화면 캡처 프로그램 감지")
         msg.setText(
@@ -2501,9 +1519,8 @@ class MainWindow(QMainWindow):
         msg.addButton("종료 후 계속", QMessageBox.ButtonRole.YesRole)
         msg.addButton("그냥 계속",    QMessageBox.ButtonRole.AcceptRole)
         msg.addButton("취소",         QMessageBox.ButtonRole.RejectRole)
-        ret = msg.exec()
+        msg.exec()
 
-        # YesRole = 0, AcceptRole = 1, RejectRole = 2
         role = msg.buttonRole(msg.clickedButton())
         if role == QMessageBox.ButtonRole.RejectRole:
             return False
@@ -2526,7 +1543,6 @@ class MainWindow(QMainWindow):
                 return
 
         if event.matches(QKeySequence.StandardKey.Copy):
-            from utils.file_ops import copy_to_clipboard
             text = self._status_label.text()
             if Path(text).exists():
                 copy_to_clipboard(text)

@@ -19,6 +19,7 @@ from .blender_renderer import (
     collect_pbr_textures,
     render_sphere,
 )
+from .scanner import preview_path_for
 
 # basecolor 후보 키워드 (파일명 우선순위 순)
 _PRIORITY_KEYWORDS = (
@@ -433,7 +434,7 @@ def export_all_textures(
 
 def thumbnail_path_for(sbs_path: Path, output_dir: Path | None = None) -> Path:
     """SBS 파일에 대응하는 썸네일 경로를 반환합니다 (thumbnail/ 서브폴더)."""
-    return sbs_path.parent / "thumbnail" / f"{sbs_path.stem}_preview.png"
+    return preview_path_for(sbs_path)
 
 
 def _save_channel(src: Path, dest: Path) -> None:

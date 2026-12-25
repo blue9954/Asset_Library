@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .scanner import SBSFileInfo
+from .scanner import SBSFileInfo, _thumb_dir
 
 
 def split_pascal_case(name: str) -> list[str]:
@@ -43,7 +43,7 @@ def extract_tags(stem: str) -> list[str]:
 
 def tags_path_for(info: SBSFileInfo) -> Path:
     """SBSFileInfo 에 대응하는 .tags 파일 경로를 반환합니다 (thumbnail/ 서브폴더)."""
-    return info.sbs_path.parent / "thumbnail" / f"{info.stem}.tags"
+    return _thumb_dir(info.sbs_path) / f"{info.stem}.tags"
 
 
 def save_tags(path: Path, tags: list[str]) -> None:

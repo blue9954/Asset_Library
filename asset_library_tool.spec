@@ -17,6 +17,8 @@ a = Analysis(
         ('Blender/blend_thumb_script.py',   'Blender'),
         ('Blender/fbx_render_script.py',    'Blender'),
         ('Blender/fbx_thumb_script.py',     'Blender'),
+        # Houdini 시작 스크립트 (외부 프로세스용)
+        ('Houdini/hip_thumb_script.py',     'Houdini'),
         # SD Python API 내보내기 스크립트 (외부 프로세스용)
         ('sd_export_textures.py', '.'),
     ],

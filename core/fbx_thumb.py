@@ -24,7 +24,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from PIL import Image, ImageGrab, ImageStat
+from PIL import Image, ImageGrab
+
+from .win32_window import find_window, is_blank, poll_until, wait_for_file
 
 # ── 경로 상수 ─────────────────────────────────────────────────────────────────
 _SCRIPT_PATH = Path(__file__).parent.parent / "Blender" / "fbx_thumb_script.py"
@@ -51,60 +53,21 @@ VK_ESCAPE = 0x1B
 VK_HOME   = 0x24
 
 if sys.platform == "win32":
-    _user32   = ctypes.windll.user32
-    _ENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    _user32 = ctypes.windll.user32
 
 
 # ── Win32 창 탐색 ─────────────────────────────────────────────────────────────
 
-def _window_title(hwnd: int) -> str:
-    buf = ctypes.create_unicode_buffer(512)
-    _user32.GetWindowTextW(hwnd, buf, 512)
-    return buf.value
-
-
-def _window_pid(hwnd: int) -> int:
-    pid = wt.DWORD(0)
-    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return pid.value
-
-
 def _find_blender_window(pid: int) -> int | None:
-    if sys.platform != "win32":
-        return None
-    found: list[int] = []
-
-    def _cb(hwnd: int, _: int) -> bool:
-        if not _user32.IsWindowVisible(hwnd):
-            return True
-        if _window_pid(hwnd) != pid:
-            return True
-        title = _window_title(hwnd)
-        if title and any(k in title for k in _BLENDER_KEYWORDS):
-            found.append(hwnd)
-        return True
-
-    _user32.EnumWindows(_ENUMPROC(_cb), 0)
-    return found[0] if found else None
+    return find_window(pid, _BLENDER_KEYWORDS)
 
 
 def _wait_for_window(pid: int, timeout: float = 90.0) -> int | None:
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < timeout:
-        hwnd = _find_blender_window(pid)
-        if hwnd:
-            return hwnd
-        time.sleep(1.0)
-    return None
+    return poll_until(lambda: _find_blender_window(pid), timeout, interval=1.0)
 
 
 def _wait_for_signal(signal_path: Path, timeout: float) -> bool:
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < timeout:
-        if signal_path.exists():
-            return True
-        time.sleep(0.5)
-    return False
+    return wait_for_file(signal_path, timeout, interval=0.5)
 
 
 # ── 키 입력 ───────────────────────────────────────────────────────────────────
@@ -152,11 +115,6 @@ def _mouse_move_click(x: int, y: int) -> None:
 
 
 # ── 스크린샷 ──────────────────────────────────────────────────────────────────
-
-def _is_blank(img: Image.Image, threshold: float = 235.0) -> bool:
-    stat = ImageStat.Stat(img.convert("L"))
-    return stat.mean[0] >= threshold
-
 
 def _capture_viewport(hwnd: int, resolution: int) -> Image.Image | None:
     """Blender 창에서 3D Viewport 영역을 캡처 후 resolution×resolution 으로 반환합니다."""
@@ -243,7 +201,7 @@ def _generate_thumbnail_headless(
     try:
         with Image.open(tmp_output) as img:
             img.load()
-            if _is_blank(img):
+            if is_blank(img):
                 tmp_output.unlink(missing_ok=True)
                 return False
     except Exception:
@@ -346,7 +304,7 @@ def generate_thumbnail(
         img = _capture_viewport(hwnd, resolution)
 
         # ⑨ 최적 이미지 선택
-        if img is None or _is_blank(img):
+        if img is None or is_blank(img):
             return False
 
         output_path.parent.mkdir(parents=True, exist_ok=True)

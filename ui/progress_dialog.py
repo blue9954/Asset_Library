@@ -5,23 +5,31 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
     QPushButton, QVBoxLayout,
 )
 
-from core.batch_runner import BatchSummary, FileResult, FileStatus
+from core.batch_runner import BatchSummary, FileResult
 
 
 class ProgressDialog(QDialog):
-    """배치 렌더링 진행 상황을 표시하는 다이얼로그."""
+    """
+    배치 렌더링 진행 상황을 표시하는 다이얼로그.
+
+    Signals
+    -------
+    cancel_requested    취소 버튼 또는 Esc — 러너의 cancel() 에 연결
+    """
+    cancel_requested = Signal()
 
     def __init__(self, total: int, parent=None):
         super().__init__(parent)
         self._total     = total
         self._current   = 0
         self._cancelled = False
+        self._finished  = False
         self._start_ts  = time.monotonic()
         self._setup_ui()
 
@@ -94,6 +102,7 @@ class ProgressDialog(QDialog):
         self._log.appendPlainText(msg)
 
     def on_batch_finished(self, summary: BatchSummary) -> None:
+        self._finished = True
         elapsed = summary.elapsed_seconds
         self._file_label.setText(
             f"완료  |  성공 {summary.success}개  실패 {summary.failed}개  "
@@ -115,10 +124,26 @@ class ProgressDialog(QDialog):
     def cancelled(self) -> bool:
         return self._cancelled
 
+    def on_runner_stopped(self) -> None:
+        """러너가 완료 신호 없이 종료된 경우 다이얼로그가 열린 채 남지 않게 합니다."""
+        if not self._finished:
+            self._finished = True
+            self.accept()
+
+    def reject(self) -> None:
+        """Esc: 실행 중이면 창만 닫지 않고 취소를 요청합니다."""
+        if self._finished:
+            super().reject()
+        else:
+            self._on_cancel()
+
     def _on_cancel(self) -> None:
+        if self._cancelled:
+            return
         self._cancelled = True
         self._cancel_btn.setEnabled(False)
         self._file_label.setText("취소 중… 현재 파일 완료 후 중단됩니다.")
+        self.cancel_requested.emit()
 
 
 def _fmt_time(seconds: float) -> str:

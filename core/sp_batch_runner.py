@@ -25,12 +25,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from .asset_info import select_targets
 from .blender_finder import find_blender
-from .blender_renderer import BlenderRendererError, PBRTextures, collect_pbr_textures, render_sphere
+from .blender_renderer import BlenderRendererError, collect_pbr_textures, render_sphere
 from .config import AppConfig
-from .hasher import save_hash, update_changed_flags
-from .image_validator import validate_and_remove
+from .hasher import save_hash
 from .renderer import _save_as_thumbnail, find_basecolor_in_folder
+from .scanner import preview_path_for
 from .sp_finder import SPToolPaths
 from .sp_scanner import SPPFileInfo
 
@@ -126,9 +127,9 @@ def _dict_to_info(d: dict) -> SPPFileInfo:
 # 썸네일 생성 헬퍼
 # ──────────────────────────────────────────────────
 def _thumb_path_for(info: SPPFileInfo) -> Path:
-    thumb_dir = info.spp_path.parent / "thumbnail"
-    thumb_dir.mkdir(exist_ok=True)
-    return thumb_dir / f"{info.stem}.spp_preview.png"
+    path = preview_path_for(info.spp_path)
+    path.parent.mkdir(exist_ok=True)
+    return path
 
 
 def _render_from_textures(
@@ -305,10 +306,7 @@ class SPBatchRunner(QThread):
         t0 = time.monotonic()
         summary = SPBatchSummary(total=len(self._infos))
 
-        targets = [
-            info for info in self._infos
-            if not self._changed_only or info.hash_changed or not info.has_thumbnail
-        ]
+        targets = select_targets(self._infos, self._changed_only)
         summary.skipped = len(self._infos) - len(targets)
 
         cfg_dict = self._cfg.to_dict()

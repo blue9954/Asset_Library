@@ -33,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     import multiprocessing
     multiprocessing.freeze_support()
 
+    # cp949 등 "✓" 를 표현할 수 없는 콘솔/파이프에서도 중단되지 않도록 함
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     parser = build_parser()
     args   = parser.parse_args(argv)
 
@@ -74,12 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # 파일 스캔
+    from core.asset_info import select_targets
     from core.scanner import scan_sbs_files
     from core.hasher import update_changed_flags
     infos = scan_sbs_files(root)
     infos = update_changed_flags(infos)
 
-    targets = [i for i in infos if not cfg.changed_only or i.hash_changed]
+    targets = select_targets(infos, cfg.changed_only)
     print(f"[INFO] 총 {len(infos)}개 SBS 발견, 처리 대상: {len(targets)}개")
     if not targets:
         print("[INFO] 변경된 파일 없음. --force-all 로 전체 재렌더링 가능.")
@@ -87,37 +93,15 @@ def main(argv: list[str] | None = None) -> int:
 
     # 배치 처리 (CLI = 단순 순차 처리, 진행 상황 콘솔 출력)
     import time
-    from core.batch_runner import _process_one, FileStatus
+    from core.batch_runner import (
+        BatchSummary, _process_one, build_worker_args, resolve_pool_size,
+    )
 
-    sd_dict = {
-        "sbsrender":   str(sd_paths.sbsrender),
-        "sbscooker":   str(sd_paths.sbscooker),
-        "sbsupdater":  str(sd_paths.sbsupdater),
-        "sd_packages": str(sd_paths.sd_packages),
-    }
-    cfg_dict = cfg.to_dict()
-
-    from core.batch_runner import BatchSummary, FileResult
     summary = BatchSummary(total=len(infos), skipped=len(infos) - len(targets))
     t0 = time.monotonic()
+    args_list = build_worker_args(targets, sd_paths, cfg)
 
-    import multiprocessing as mp
-    worker_count = cfg.worker_count or max(1, __import__("os").cpu_count() // 2)
-
-    def _to_dict(info):
-        return {
-            "sbs_path":       str(info.sbs_path),
-            "sbsar_path":     str(info.sbsar_path) if info.sbsar_path else None,
-            "thumbnail_path": str(info.thumbnail_path) if info.thumbnail_path else None,
-            "hash_path":      str(info.hash_path),
-            "file_size":      info.file_size,
-            "modified_at":    info.modified_at.isoformat(),
-            "hash_changed":   info.hash_changed,
-        }
-
-    args_list = [(_to_dict(info), sd_dict, cfg_dict) for info in targets]
-
-    with mp.Pool(processes=min(worker_count, len(targets))) as pool:
+    with multiprocessing.Pool(processes=resolve_pool_size(cfg, len(targets))) as pool:
         results = pool.map(_process_one, args_list)
 
     for i, result in enumerate(results, 1):
@@ -125,13 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{i}/{len(targets)}] {icon} [{result.tag}] {result.info.sbs_path.name}")
         if result.error_msg:
             print(f"    → {result.error_msg}")
-        summary.results.append(result)
-        if result.status == FileStatus.SUCCESS:
-            summary.success += 1
-        elif result.status == FileStatus.BLANK_REMOVED:
-            summary.blank_removed += 1
-        else:
-            summary.failed += 1
+        summary.add(result)
 
     summary.elapsed_seconds = time.monotonic() - t0
 

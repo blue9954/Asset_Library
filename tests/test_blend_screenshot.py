@@ -227,7 +227,8 @@ class TestBlendBatchRunner:
         return cfg
 
     def test_success_path(self, tmp_path):
-        from core.blend_batch_runner import BlendBatchRunner, BlendFileStatus
+        from core.blend_batch_runner import BlendBatchRunner
+        from core.thumbnail_worker import ThumbnailStatus
 
         info = self._make_info(tmp_path)
         cfg = self._make_cfg()
@@ -237,15 +238,16 @@ class TestBlendBatchRunner:
             return True
 
         with patch("core.blend_batch_runner.capture_blend_thumbnail", side_effect=_fake_capture), \
-             patch("core.blend_batch_runner.save_hash"):
+             patch("core.thumbnail_worker.save_hash"):
             result = BlendBatchRunner([info], None, cfg, changed_only=False)._process_one(info)
 
-        assert result.status == BlendFileStatus.OK
+        assert result.status == ThumbnailStatus.OK
         assert result.is_success is True
         assert result.tag == "OK"
 
     def test_capture_fail_returns_failed(self, tmp_path):
-        from core.blend_batch_runner import BlendBatchRunner, BlendFileStatus
+        from core.blend_batch_runner import BlendBatchRunner
+        from core.thumbnail_worker import ThumbnailStatus
 
         info = self._make_info(tmp_path)
         cfg = self._make_cfg()
@@ -253,7 +255,7 @@ class TestBlendBatchRunner:
         with patch("core.blend_batch_runner.capture_blend_thumbnail", return_value=False):
             result = BlendBatchRunner([info], None, cfg, changed_only=False)._process_one(info)
 
-        assert result.status == BlendFileStatus.FAILED
+        assert result.status == ThumbnailStatus.FAILED
         assert result.is_success is False
         assert result.tag == "FAIL"
         assert "썸네일" in (result.error_msg or "")
@@ -282,7 +284,7 @@ class TestBlendBatchRunner:
         mock_cap.assert_not_called()
 
     def test_summary_aggregation(self, tmp_path):
-        from core.blend_batch_runner import BlendBatchSummary, BlendFileResult, BlendFileStatus
+        from core.thumbnail_worker import ThumbnailResult, ThumbnailStatus, ThumbnailSummary
         from core.blender_scanner import BlenderFileInfo
 
         def _info(name):
@@ -296,12 +298,12 @@ class TestBlendBatchRunner:
                 modified_at=datetime.now(),
             )
 
-        summary = BlendBatchSummary(
+        summary = ThumbnailSummary(
             results=[
-                BlendFileResult(info=_info("a"), status=BlendFileStatus.OK),
-                BlendFileResult(info=_info("b"), status=BlendFileStatus.OK),
-                BlendFileResult(info=_info("c"), status=BlendFileStatus.FAILED),
-                BlendFileResult(info=_info("d"), status=BlendFileStatus.SKIPPED),
+                ThumbnailResult(info=_info("a"), status=ThumbnailStatus.OK),
+                ThumbnailResult(info=_info("b"), status=ThumbnailStatus.OK),
+                ThumbnailResult(info=_info("c"), status=ThumbnailStatus.FAILED),
+                ThumbnailResult(info=_info("d"), status=ThumbnailStatus.SKIPPED),
             ],
             elapsed_seconds=10.0,
         )

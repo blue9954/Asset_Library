@@ -20,9 +20,10 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
+from .asset_info import select_targets
 from .blender_finder import find_blender
 from .blender_renderer import collect_pbr_textures
-from .config import AppConfig, get_default_hdr, get_sphere_obj
+from .config import AppConfig
 from .cooker import CookerError, cook_to_sbsar, resolve_sbsar_output_dir
 from .hasher import SBSFileInfo, save_hash
 from .renderer import (
@@ -39,6 +40,7 @@ from .sd_finder import SDToolPaths
 from .updater import UpdaterError, upgrade_sbs
 
 
+_WORKER_TIMEOUT_SECONDS = 900
 _TEXTURE_EXPORT_POLL_SECONDS = 10
 _TEXTURE_EXPORT_MAX_WAIT_SECONDS = 300
 _REQUIRED_PREVIEW_CHANNELS = ("basecolor",)
@@ -91,6 +93,53 @@ class BatchSummary:
     elapsed_seconds: float = 0.0
     results: list[FileResult] = field(default_factory=list)
 
+    def add(self, result: FileResult) -> None:
+        self.results.append(result)
+        if result.status == FileStatus.SUCCESS:
+            self.success += 1
+        elif result.status == FileStatus.BLANK_REMOVED:
+            self.blank_removed += 1
+        else:
+            self.failed += 1
+
+
+# ──────────────────────────────────────────────────
+# 워커 인자 구성 (GUI 러너와 CLI 공용)
+# ──────────────────────────────────────────────────
+def resolve_pool_size(cfg: AppConfig, target_count: int) -> int:
+    """병렬 워커 수. worker_count 가 0 이면 CPU 코어 수의 절반을 사용합니다."""
+    workers = cfg.worker_count or max(1, (os.cpu_count() or 1) // 2)
+    return max(1, min(workers, target_count))
+
+
+def build_worker_args(
+    infos: list[SBSFileInfo],
+    sd_paths: SDToolPaths,
+    cfg: AppConfig,
+    thumbnail_mode: str = "3d",
+) -> list[tuple]:
+    """_process_one 에 전달할 pickling 가능한 인자 목록을 만듭니다."""
+    sd_dict = {
+        "sbsrender":   str(sd_paths.sbsrender),
+        "sbscooker":   str(sd_paths.sbscooker),
+        "sbsupdater":  str(sd_paths.sbsupdater),
+        "sd_packages": str(sd_paths.sd_packages),
+        "sd_app":      str(sd_paths.sd_app),
+    }
+    cfg_dict = cfg.to_dict()
+    return [
+        ({
+            "sbs_path":       str(info.sbs_path),
+            "sbsar_path":     str(info.sbsar_path) if info.sbsar_path else None,
+            "thumbnail_path": str(info.thumbnail_path) if info.thumbnail_path else None,
+            "hash_path":      str(info.hash_path),
+            "file_size":      info.file_size,
+            "modified_at":    info.modified_at.isoformat(),
+            "hash_changed":   info.hash_changed,
+        }, sd_dict, cfg_dict, thumbnail_mode)
+        for info in infos
+    ]
+
 
 # ──────────────────────────────────────────────────
 # 단일 파일 처리 (서브프로세스에서 실행)
@@ -105,7 +154,6 @@ def _process_one(args: tuple) -> FileResult:
 
     # dict → 객체 복원
     from .scanner import SBSFileInfo as _SBSFileInfo
-    from dataclasses import fields as _fields
     from datetime import datetime
 
     info = _SBSFileInfo(
@@ -399,40 +447,11 @@ class BatchRunner(QThread):
         summary = BatchSummary(total=len(self._infos))
 
         # 처리 대상 필터링: 해시 변경 또는 썸네일 없음(복사 폴더 포함)
-        targets = [
-            info for info in self._infos
-            if not self._changed_only or info.hash_changed or not info.has_thumbnail
-        ]
+        targets = select_targets(self._infos, self._changed_only)
         summary.skipped = len(self._infos) - len(targets)
 
-        # pickling 을 위해 dict 로 변환
-        sd_dict = {
-            "sbsrender":   str(self._sd_paths.sbsrender),
-            "sbscooker":   str(self._sd_paths.sbscooker),
-            "sbsupdater":  str(self._sd_paths.sbsupdater),
-            "sd_packages": str(self._sd_paths.sd_packages),
-            "sd_app":      str(self._sd_paths.sd_app),
-        }
-        cfg_dict = self._cfg.to_dict()
-
-        worker_count = self._cfg.worker_count or max(1, os.cpu_count() // 2)
-        pool_size = min(worker_count, len(targets)) if targets else 1
-
-        def _info_to_dict(info: SBSFileInfo) -> dict:
-            return {
-                "sbs_path":       str(info.sbs_path),
-                "sbsar_path":     str(info.sbsar_path) if info.sbsar_path else None,
-                "thumbnail_path": str(info.thumbnail_path) if info.thumbnail_path else None,
-                "hash_path":      str(info.hash_path),
-                "file_size":      info.file_size,
-                "modified_at":    info.modified_at.isoformat(),
-                "hash_changed":   info.hash_changed,
-            }
-
-        args_list = [
-            (_info_to_dict(info), sd_dict, cfg_dict, self._thumbnail_mode)
-            for info in targets
-        ]
+        pool_size = resolve_pool_size(self._cfg, len(targets))
+        args_list = build_worker_args(targets, self._sd_paths, self._cfg, self._thumbnail_mode)
 
         with multiprocessing.Pool(processes=pool_size) as pool:
             async_results = [pool.apply_async(_process_one, (args,)) for args in args_list]
@@ -444,12 +463,12 @@ class BatchRunner(QThread):
 
                 self.progress_updated.emit(i + 1, len(targets), info.sbs_path.name)
                 try:
-                    result: FileResult = ar.get(timeout=900)
+                    result: FileResult = ar.get(timeout=_WORKER_TIMEOUT_SECONDS)
                 except multiprocessing.TimeoutError:
                     result = FileResult(
                         info=info,
                         status=FileStatus.FAILED_RENDER,
-                        error_msg="워커 타임아웃 (300s)",
+                        error_msg=f"워커 타임아웃 ({_WORKER_TIMEOUT_SECONDS}s)",
                     )
                 except Exception as exc:
                     result = FileResult(
@@ -458,14 +477,7 @@ class BatchRunner(QThread):
                         error_msg=str(exc),
                     )
 
-                summary.results.append(result)
-                if result.status == FileStatus.SUCCESS:
-                    summary.success += 1
-                elif result.status == FileStatus.BLANK_REMOVED:
-                    summary.blank_removed += 1
-                else:
-                    summary.failed += 1
-
+                summary.add(result)
                 self.file_completed.emit(result)
 
         summary.elapsed_seconds = time.monotonic() - t0

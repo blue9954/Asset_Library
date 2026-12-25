@@ -1,67 +1,23 @@
 """
 core/psd_scanner.py — PSD 파일 재귀 탐색 + 메타데이터 수집
-
-PSDFileInfo 는 SBSFileInfo 와 duck-typing 호환을 위해
-sbs_path, sbsar_path, has_sbsar, file_type 프로퍼티를 제공합니다.
-ThumbnailCard / ThumbnailGridPanel 을 수정 없이 재사용하기 위함입니다.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
-from .scanner import DEFAULT_EXCLUDE_DIRS, _migrate_to_thumb_dir, _thumb_dir
+from .asset_info import AssetFileInfo, scan_assets
+from .scanner import DEFAULT_EXCLUDE_DIRS
+
+EXTENSIONS = (".psd",)
 
 
-@dataclass
-class PSDFileInfo:
-    psd_path:       Path
-    thumbnail_path: Path | None    # _preview.png 존재 시
-    hash_path:      Path           # <stem>.sha256 경로 (존재 여부 무관)
-    file_size:      int
-    modified_at:    datetime
-    hash_changed:   bool = False
-    rating:         int  = 0
+@dataclass(kw_only=True)
+class PSDFileInfo(AssetFileInfo):
+    PATH_FIELD = "psd_path"
+    FILE_TYPE  = "PSD"
 
-    # ── SBSFileInfo duck-typing 호환 프로퍼티 ─────────────────
-    @property
-    def sbs_path(self) -> Path:
-        """ThumbnailCard / hasher / tagger 호환 alias → psd_path."""
-        return self.psd_path
-
-    @property
-    def stem(self) -> str:
-        return self.psd_path.stem
-
-    @property
-    def folder_name(self) -> str:
-        return self.psd_path.parent.name
-
-    @property
-    def has_thumbnail(self) -> bool:
-        return self.thumbnail_path is not None and self.thumbnail_path.exists()
-
-    @property
-    def has_sbsar(self) -> bool:
-        return False
-
-    @property
-    def sbsar_path(self) -> Path | None:
-        return None
-
-    @property
-    def file_type(self) -> str:
-        return "PSD"
-
-
-def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
-    return any(part in exclude_dirs for part in path.parts)
-
-
-def _thumbnail_path(psd_path: Path) -> Path | None:
-    candidate = _thumb_dir(psd_path) / f"{psd_path.stem}_preview.png"
-    return candidate if candidate.exists() else None
+    psd_path: Path
 
 
 def scan_psd_files(
@@ -69,50 +25,5 @@ def scan_psd_files(
     exclude_dirs: frozenset[str] = DEFAULT_EXCLUDE_DIRS,
     progress_callback=None,
 ) -> list[PSDFileInfo]:
-    """
-    root 하위의 모든 .psd 파일을 재귀 탐색하여 PSDFileInfo 목록을 반환합니다.
-
-    Parameters
-    ----------
-    root : Path
-        탐색 시작 폴더
-    exclude_dirs : frozenset[str]
-        무시할 폴더명 집합
-    progress_callback : callable(count, filename) | None
-        파일 발견 시마다 호출되는 콜백
-
-    Returns
-    -------
-    list[PSDFileInfo]
-        psd_path 기준 알파벳 정렬
-    """
-    psd_paths = [
-        p for p in root.rglob("*.psd")
-        if not _is_excluded(p, exclude_dirs)
-    ]
-
-    if not psd_paths:
-        return []
-
-    results: list[PSDFileInfo] = []
-    for psd_path in psd_paths:
-        try:
-            _migrate_to_thumb_dir(psd_path)
-            stat = psd_path.stat()
-            from .rater import get_rating
-            info = PSDFileInfo(
-                psd_path       = psd_path,
-                thumbnail_path = _thumbnail_path(psd_path),
-                hash_path      = _thumb_dir(psd_path) / f"{psd_path.stem}.sha256",
-                file_size      = stat.st_size,
-                modified_at    = datetime.fromtimestamp(stat.st_mtime),
-                rating         = get_rating(psd_path),
-            )
-            results.append(info)
-            if progress_callback:
-                progress_callback(len(results), psd_path.name)
-        except OSError:
-            continue
-
-    results.sort(key=lambda i: i.psd_path)
-    return results
+    """root 하위의 PSD 파일 목록을 경로순으로 반환합니다."""
+    return scan_assets(root, PSDFileInfo, EXTENSIONS, exclude_dirs, progress_callback)

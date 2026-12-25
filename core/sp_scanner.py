@@ -1,9 +1,7 @@
 """
 core/sp_scanner.py — SPP 파일 재귀 탐색 + 메타데이터 수집
 
-SPPFileInfo 는 SBSFileInfo 와 duck-typing 호환을 위해
-sbs_path, sbsar_path, has_sbsar, file_type 프로퍼티를 제공합니다.
-ThumbnailCard / ThumbnailGridPanel 을 수정 없이 재사용하기 위함입니다.
+ZIP 파싱이 필요해 scan_assets() 대신 전용 병렬 스캔을 사용합니다.
 """
 from __future__ import annotations
 
@@ -12,7 +10,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .scanner import DEFAULT_EXCLUDE_DIRS, _migrate_to_thumb_dir, _thumb_dir
+from .asset_info import AssetFileInfo
+from .rater import get_rating
+from .scanner import (
+    DEFAULT_EXCLUDE_DIRS, _is_excluded, _migrate_to_thumb_dir, _thumb_dir,
+    preview_path_for,
+)
 from .spp_extractor import get_texture_set_names
 
 # SPP별 텍스처 폴더 후보 이름.
@@ -34,60 +37,22 @@ def _find_textures_dir(spp_path: Path) -> Path | None:
     return None
 
 
-@dataclass
-class SPPFileInfo:
-    spp_path:       Path
-    thumbnail_path: Path | None    # _preview.png 존재 시
-    hash_path:      Path           # <stem>.sha256 경로 (존재 여부 무관)
-    textures_dir:   Path | None    # 인접 텍스처 폴더
-    file_size:      int
-    modified_at:    datetime
-    hash_changed:   bool           = False
-    texture_sets:   list[str]      = field(default_factory=list)
-    rating:         int            = 0
+@dataclass(kw_only=True)
+class SPPFileInfo(AssetFileInfo):
+    PATH_FIELD = "spp_path"
+    FILE_TYPE  = "SPP"
 
-    # ── SBSFileInfo duck-typing 호환 프로퍼티 ─────────────────
-    @property
-    def sbs_path(self) -> Path:
-        """ThumbnailCard / hasher / tagger 호환 alias → spp_path."""
-        return self.spp_path
-
-    @property
-    def stem(self) -> str:
-        return self.spp_path.stem
-
-    @property
-    def folder_name(self) -> str:
-        return self.spp_path.parent.name
-
-    @property
-    def has_thumbnail(self) -> bool:
-        return self.thumbnail_path is not None and self.thumbnail_path.exists()
-
-    @property
-    def has_sbsar(self) -> bool:
-        return False
-
-    @property
-    def sbsar_path(self) -> Path | None:
-        return None
-
-    @property
-    def file_type(self) -> str:
-        return "SPP"
-
-
-def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
-    return any(part in exclude_dirs for part in path.parts)
+    spp_path:     Path
+    textures_dir: Path | None    # 인접 텍스처 폴더
+    texture_sets: list[str] = field(default_factory=list)
 
 
 def _thumbnail_path(spp_path: Path) -> Path | None:
-    thumb_dir = _thumb_dir(spp_path)
-    candidate = thumb_dir / f"{spp_path.stem}.spp_preview.png"
+    candidate = preview_path_for(spp_path)
     if candidate.exists():
         return candidate
 
-    legacy = thumb_dir / f"{spp_path.stem}_preview.png"
+    legacy = _thumb_dir(spp_path) / f"{spp_path.stem}_preview.png"
     has_same_stem_sbs = (spp_path.with_suffix(".sbs").exists()
                          or spp_path.with_suffix(".sbsar").exists())
     if legacy.exists() and not has_same_stem_sbs:
@@ -104,7 +69,6 @@ def _process_one(spp_path: Path) -> SPPFileInfo | None:
             texture_sets = get_texture_set_names(spp_path)
         except Exception:
             texture_sets = []
-        from .rater import get_rating
         return SPPFileInfo(
             spp_path       = spp_path,
             thumbnail_path = _thumbnail_path(spp_path),

@@ -12,6 +12,8 @@ import struct
 from io import BytesIO
 from pathlib import Path
 
+from .thumb_canvas import save_contain_thumb
+
 
 def _extract_embedded_thumb(psd_path: Path):
     """
@@ -113,32 +115,6 @@ def _open_with_pillow(psd_path: Path):
     return None
 
 
-def _make_contain_thumb(img, size: int):
-    """
-    Contain 스케일링: 가장 긴 변이 size px에 맞도록 축소 후
-    다크 그레이(#282828) 정사각형 캔버스 중앙에 배치합니다.
-    원본 비율이 유지되며 여백은 배경색으로 채워집니다.
-    """
-    from PIL import Image
-
-    w, h = img.size
-    if max(w, h) == 0:
-        return Image.new("RGBA", (size, size), (40, 40, 40, 255))
-
-    scale = size / max(w, h)
-    new_w = max(1, round(w * scale))
-    new_h = max(1, round(h * scale))
-    resized = img.resize((new_w, new_h), Image.LANCZOS)
-
-    canvas = Image.new("RGBA", (size, size), (40, 40, 40, 255))
-    x = (size - new_w) // 2
-    y = (size - new_h) // 2
-    # RGBA 이미지는 알파 채널을 마스크로 사용
-    mask = resized if resized.mode == "RGBA" else None
-    canvas.paste(resized, (x, y), mask)
-    return canvas
-
-
 def generate_thumbnail(psd_path: Path, output_path: Path, size: int = 512) -> bool:
     """
     PSD 파일에서 썸네일을 생성하고 output_path 에 PNG로 저장합니다.
@@ -161,10 +137,4 @@ def generate_thumbnail(psd_path: Path, output_path: Path, size: int = 512) -> bo
     if img is None:
         return False
 
-    try:
-        result = _make_contain_thumb(img, size)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        result.convert("RGB").save(str(output_path), "PNG")
-        return True
-    except Exception:
-        return False
+    return save_contain_thumb(img, output_path, size)

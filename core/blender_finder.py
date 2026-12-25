@@ -1,4 +1,4 @@
-"""
+r"""
 core/blender_finder.py — Blender 설치 경로 자동 탐색
 
 탐색 우선순위:
@@ -11,13 +11,16 @@ core/blender_finder.py — Blender 설치 경로 자동 탐색
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
 _EXE = "blender.exe" if sys.platform == "win32" else "blender"
 
-# 최신 버전부터 내림차순으로 시도
-_VERSIONS = [f"4.{m}" for m in range(9, -1, -1)] + [f"3.{m}" for m in range(6, -1, -1)]
+
+def _version_key(directory: Path) -> tuple[int, ...]:
+    """"Blender 4.10" → (4, 10). 문자열이 아닌 숫자로 버전을 비교합니다."""
+    return tuple(int(n) for n in re.findall(r"\d+", directory.name))
 
 
 def _exe_in(directory: Path) -> bool:
@@ -66,8 +69,8 @@ def _standard_candidates() -> list[Path]:
         result: list[Path] = []
         for root in roots:
             bf = root / "Blender Foundation"
-            for version in _VERSIONS:
-                p = bf / f"Blender {version}"
+            # 설치된 버전 폴더를 최신순으로 탐색 (버전 목록 하드코딩 불필요)
+            for p in sorted(bf.glob("Blender *"), key=_version_key, reverse=True):
                 if _exe_in(p):
                     result.append(p / _EXE)
             # 버전 하위 폴더 없이 직접 설치된 경우
