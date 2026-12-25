@@ -77,7 +77,7 @@ def test_3d_pipeline_uses_sbsar_textures_and_blender_512(tmp_path):
         result = _run_pipeline(info, sd, cfg, thumbnail_mode="3d")
 
     assert result.status == FileStatus.SUCCESS
-    assert result.thumbnail_path == tmp_path / "thumbnail" / "Mat_preview.png"
+    assert result.thumbnail_path == tmp_path / "thumbnail" / "Mat.sbs_preview.png"
     mock_export.assert_called_once_with(
         info.sbs_path,
         sbsar,

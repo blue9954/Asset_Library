@@ -16,7 +16,7 @@ from PySide6.QtCore import QThread, Signal
 from .asset_info import AssetFileInfo, select_targets
 from .config import AppConfig
 from .hasher import save_hash
-from .scanner import preview_path_for
+from .sidecar import preview_path_for
 
 
 class ThumbnailStatus(Enum):

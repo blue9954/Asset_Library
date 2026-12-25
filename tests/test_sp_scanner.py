@@ -31,7 +31,7 @@ def test_spp_scanner_prefers_extension_specific_preview(tmp_path):
     assert infos[0].thumbnail_path == spp_thumb
 
 
-def test_spp_scanner_keeps_legacy_preview_without_same_stem_sbs(tmp_path):
+def test_spp_scanner_migrates_legacy_preview_without_same_stem_sbs(tmp_path):
     from core.sp_scanner import scan_spp_files
 
     (tmp_path / "Rock.spp").write_bytes(b"SPP")
@@ -43,7 +43,8 @@ def test_spp_scanner_keeps_legacy_preview_without_same_stem_sbs(tmp_path):
     infos = scan_spp_files(tmp_path)
 
     assert len(infos) == 1
-    assert infos[0].thumbnail_path == legacy_thumb
+    assert infos[0].thumbnail_path == thumb_dir / "Rock.spp_preview.png"
+    assert not legacy_thumb.exists()
 
 
 def test_sp_batch_writes_extension_specific_preview(tmp_path):

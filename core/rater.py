@@ -1,18 +1,13 @@
 """
 core/rater.py — 썸네일 별점(Star Rating) 읽기/쓰기
 
-저장 위치: thumbnail/{stem}.stars  (정수 1–5, 파일 없으면 0)
+저장 위치: thumbnail/{파일명.확장자}.stars  (정수 1–5, 파일 없으면 0)
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from .scanner import _thumb_dir
-
-
-def stars_path_for(path: Path) -> Path:
-    """path 에 대응하는 .stars 파일 경로 (thumbnail/ 서브폴더)."""
-    return _thumb_dir(path) / f"{path.stem}.stars"
+from .sidecar import stars_path_for
 
 
 def get_rating(path: Path) -> int:

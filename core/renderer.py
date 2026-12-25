@@ -19,7 +19,7 @@ from .blender_renderer import (
     collect_pbr_textures,
     render_sphere,
 )
-from .scanner import preview_path_for
+from .sidecar import preview_path_for
 
 # basecolor 후보 키워드 (파일명 우선순위 순)
 _PRIORITY_KEYWORDS = (

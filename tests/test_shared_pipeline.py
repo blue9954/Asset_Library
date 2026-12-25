@@ -36,7 +36,7 @@ def test_jpg_worker_creates_thumbnail_and_hash(tmp_path):
     worker.run()
 
     assert summaries[0].success == 1
-    with Image.open(tmp_path / "thumbnail" / "a_preview.png") as img:
+    with Image.open(tmp_path / "thumbnail" / "a.jpg_preview.png") as img:
         assert img.size == (256, 256)
         assert img.getpixel((0, 0)) == (40, 40, 40)
     assert infos[0].hash_path.exists()

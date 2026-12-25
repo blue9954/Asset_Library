@@ -31,7 +31,7 @@ from .blender_renderer import BlenderRendererError, collect_pbr_textures, render
 from .config import AppConfig
 from .hasher import save_hash
 from .renderer import _save_as_thumbnail, find_basecolor_in_folder
-from .scanner import preview_path_for
+from .sidecar import preview_path_for
 from .sp_finder import SPToolPaths
 from .sp_scanner import SPPFileInfo
 

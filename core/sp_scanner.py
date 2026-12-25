@@ -12,10 +12,8 @@ from pathlib import Path
 
 from .asset_info import AssetFileInfo
 from .rater import get_rating
-from .scanner import (
-    DEFAULT_EXCLUDE_DIRS, _is_excluded, _migrate_to_thumb_dir, _thumb_dir,
-    preview_path_for,
-)
+from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded
+from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
 from .spp_extractor import get_texture_set_names
 
 # SPP별 텍스처 폴더 후보 이름.
@@ -47,23 +45,11 @@ class SPPFileInfo(AssetFileInfo):
     texture_sets: list[str] = field(default_factory=list)
 
 
-def _thumbnail_path(spp_path: Path) -> Path | None:
-    candidate = preview_path_for(spp_path)
-    if candidate.exists():
-        return candidate
-
-    legacy = _thumb_dir(spp_path) / f"{spp_path.stem}_preview.png"
-    has_same_stem_sbs = (spp_path.with_suffix(".sbs").exists()
-                         or spp_path.with_suffix(".sbsar").exists())
-    if legacy.exists() and not has_same_stem_sbs:
-        return legacy
-    return None
-
-
 def _process_one(spp_path: Path) -> SPPFileInfo | None:
     """단일 SPP 파일의 메타데이터를 수집합니다 (스레드 풀에서 병렬 실행)."""
     try:
-        _migrate_to_thumb_dir(spp_path)
+        migrate_legacy_sidecars(spp_path)
+        preview = preview_path_for(spp_path)
         stat = spp_path.stat()
         try:
             texture_sets = get_texture_set_names(spp_path)
@@ -71,8 +57,8 @@ def _process_one(spp_path: Path) -> SPPFileInfo | None:
             texture_sets = []
         return SPPFileInfo(
             spp_path       = spp_path,
-            thumbnail_path = _thumbnail_path(spp_path),
-            hash_path      = _thumb_dir(spp_path) / f"{spp_path.stem}.spp.sha256",
+            thumbnail_path = preview if preview.exists() else None,
+            hash_path      = hash_path_for(spp_path),
             textures_dir   = _find_textures_dir(spp_path),
             file_size      = stat.st_size,
             modified_at    = datetime.fromtimestamp(stat.st_mtime),

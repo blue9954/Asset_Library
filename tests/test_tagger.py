@@ -109,7 +109,7 @@ class TestSaveLoadTags:
 # ── tags_path_for ─────────────────────────────────────────────────────────────
 def test_tags_path_for(tmp_path):
     info = _make_info(tmp_path, "DeteCliffJungle")
-    expected = tmp_path / "thumbnail" / "DeteCliffJungle.tags"
+    expected = tmp_path / "thumbnail" / "DeteCliffJungle.sbs.tags"
     assert tags_path_for(info) == expected
 
 

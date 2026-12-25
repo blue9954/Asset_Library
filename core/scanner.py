@@ -7,55 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
+
 # 기본 제외 폴더명
 DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset({
     ".autosave", "dependencies", "__pycache__", ".git", ".venv", "venv",
 })
-
-# 썸네일 / 해시 / 태그 파일이 저장되는 서브폴더 이름
-THUMB_SUBDIR = "thumbnail"
-
-
-def _thumb_dir(source_path: Path) -> Path:
-    """source_path 기준 thumbnail 서브폴더 경로."""
-    return source_path.parent / THUMB_SUBDIR
-
-
-def preview_path_for(source_path: Path) -> Path:
-    """
-    source_path 의 썸네일 저장 경로 (존재 여부 무관).
-
-    SPP 는 같은 이름의 SBS 와 충돌하지 않도록 확장자를 포함한 이름을 사용합니다.
-    """
-    suffix = ".spp_preview.png" if source_path.suffix.lower() == ".spp" else "_preview.png"
-    return _thumb_dir(source_path) / f"{source_path.stem}{suffix}"
-
-
-def _migrate_to_thumb_dir(source_path: Path) -> None:
-    """
-    이전 버전에서 source_path 옆에 저장되던 해시/썸네일/태그 파일을
-    thumbnail/ 서브폴더로 이동합니다. 이미 이동된 파일은 건너뜁니다.
-    """
-    parent    = source_path.parent
-    stem      = source_path.stem
-    thumb_dir = parent / THUMB_SUBDIR
-
-    old_candidates = [
-        parent / f"{stem}_preview.png",
-        parent / f"{stem}.sha256",
-        parent / f"{stem}.tags",
-    ]
-    if not any(f.exists() for f in old_candidates):
-        return
-
-    thumb_dir.mkdir(exist_ok=True)
-    for old in old_candidates:
-        new = thumb_dir / old.name
-        if old.exists() and not new.exists():
-            try:
-                old.rename(new)
-            except OSError:
-                pass
 
 
 @dataclass
@@ -63,7 +20,7 @@ class SBSFileInfo:
     sbs_path: Path
     sbsar_path: Path | None       # 동일 위치에 .sbsar 가 있으면 채워짐
     thumbnail_path: Path | None   # _preview.png 가 있으면 채워짐
-    hash_path: Path               # <stem>.sha256 경로 (존재 여부 무관)
+    hash_path: Path               # .sha256 경로 (존재 여부 무관)
     file_size: int                # bytes
     modified_at: datetime
     hash_changed: bool = False    # hasher 가 채워 넣음
@@ -97,7 +54,7 @@ def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
 
 def _thumbnail_path(sbs_path: Path, sbsar_output_dir: Path | None = None) -> Path | None:
     """thumbnail/ 서브폴더의 _preview.png 후보 경로를 반환. 존재하지 않으면 None."""
-    candidate = _thumb_dir(sbs_path) / f"{sbs_path.stem}_preview.png"
+    candidate = preview_path_for(sbs_path)
     return candidate if candidate.exists() else None
 
 
@@ -137,7 +94,7 @@ def scan_sbs_files(
         if _is_excluded(sbs_path, exclude_dirs):
             continue
 
-        _migrate_to_thumb_dir(sbs_path)
+        migrate_legacy_sidecars(sbs_path)
 
         stat = sbs_path.stat()
         from .rater import get_rating
@@ -145,7 +102,7 @@ def scan_sbs_files(
             sbs_path      = sbs_path,
             sbsar_path    = _sbsar_path(sbs_path, sbsar_output_dir),
             thumbnail_path= _thumbnail_path(sbs_path, sbsar_output_dir),
-            hash_path     = _thumb_dir(sbs_path) / f"{sbs_path.stem}.sha256",
+            hash_path     = hash_path_for(sbs_path),
             file_size     = stat.st_size,
             modified_at   = datetime.fromtimestamp(stat.st_mtime),
             rating        = get_rating(sbs_path),

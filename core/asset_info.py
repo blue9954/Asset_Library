@@ -5,7 +5,8 @@ core/asset_info.py — 단일 파일 에셋(BLEND / PSD / JPG / FBX / HIP / SPP)
   1. AssetFileInfo 를 상속해 경로 필드와 PATH_FIELD / FILE_TYPE 을 지정하고
   2. scan_assets() 로 스캔 함수를 만든 뒤
   3. ThumbnailWorker 하위 클래스를 만들고
-  4. ui/asset_modes.py 에 모드를 등록합니다.
+  4. core/sidecar.py 의 ASSET_EXTENSIONS 에 확장자를 추가하고
+  5. ui/asset_modes.py 에 모드를 등록합니다.
 """
 from __future__ import annotations
 
@@ -16,10 +17,8 @@ from pathlib import Path
 from typing import ClassVar, TypeVar
 
 from .rater import get_rating
-from .scanner import (
-    DEFAULT_EXCLUDE_DIRS, _is_excluded, _migrate_to_thumb_dir, _thumb_dir,
-    preview_path_for,
-)
+from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded
+from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
 
 
 @dataclass(kw_only=True)
@@ -90,13 +89,13 @@ def scan_assets(
     results: list[InfoT] = []
     for path in paths:
         try:
-            _migrate_to_thumb_dir(path)
+            migrate_legacy_sidecars(path)
             stat    = path.stat()
             preview = preview_path_for(path)
             results.append(info_cls(
                 **{info_cls.PATH_FIELD: path},
                 thumbnail_path = preview if preview.exists() else None,
-                hash_path      = _thumb_dir(path) / f"{path.stem}.sha256",
+                hash_path      = hash_path_for(path),
                 file_size      = stat.st_size,
                 modified_at    = datetime.fromtimestamp(stat.st_mtime),
                 rating         = get_rating(path),

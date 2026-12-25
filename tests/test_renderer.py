@@ -94,7 +94,7 @@ def test_build_render_cmd_with_usage(tmp_path):
 
 def test_thumbnail_path_for(tmp_path):
     sbs = tmp_path / "Forest_Floor.sbs"
-    assert thumbnail_path_for(sbs).name == "Forest_Floor_preview.png"
+    assert thumbnail_path_for(sbs).name == "Forest_Floor.sbs_preview.png"
     assert thumbnail_path_for(sbs).parent == tmp_path / "thumbnail"
 
     # output_dir 인자는 무시되고 항상 sbs 옆 thumbnail/ 서브폴더에 저장됨

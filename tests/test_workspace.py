@@ -227,7 +227,7 @@ class TestHashFilePath:
         for info in infos:
             assert info.hash_path.parent == info.sbs_path.parent / "thumbnail"
             assert info.hash_path.suffix == ".sha256"
-            assert info.hash_path.stem   == info.sbs_path.stem
+            assert info.hash_path.stem   == info.sbs_path.name
 
     def test_rglob_finds_hash_after_save(self, tmp_workspace):
         """save_hash 후 workspace.rglob('*.sha256') 로 발견되어야 한다."""
