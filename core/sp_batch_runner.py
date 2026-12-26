@@ -32,6 +32,7 @@ from .config import AppConfig
 from .hasher import save_hash
 from .renderer import _save_as_thumbnail, find_basecolor_in_folder
 from .sidecar import preview_path_for
+from .writable import make_writable
 from .sp_finder import SPToolPaths
 from .sp_scanner import SPPFileInfo
 
@@ -201,6 +202,7 @@ def _process_one(args: tuple) -> SPFileResult:
     blender      = find_blender(getattr(cfg, "blender_path", ""))
     resolution   = getattr(cfg, "thumbnail_resolution", 512)
     thumb_path   = _thumb_path_for(info)
+    make_writable(thumb_path)
 
     t0 = time.monotonic()
     try:
@@ -388,6 +390,7 @@ class SPBatchRunner(QThread):
                     break
 
                 thumb_path = _thumb_path_for(r.info)
+                make_writable(thumb_path)
                 self.progress_updated.emit(
                     n_phase1 + seq + 1,
                     n_phase1 + n_phase2,

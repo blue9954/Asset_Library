@@ -15,6 +15,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from .writable import remove_file
+
 THUMB_SUBDIR = "thumbnail"
 
 # 부속 파일을 가질 수 있는 원본 형식 (이전 이름을 공유하던 파일을 찾는 데 사용)
@@ -97,7 +99,7 @@ def migrate_legacy_sidecars(source_path: Path) -> None:
         if candidates:
             _distribute(legacy[_PREVIEW], candidates, _PREVIEW)
             # 어느 원본의 해시인지 알 수 없으면 "변경 없음" 오판을 막기 위해 버림
-            legacy[_HASH].unlink(missing_ok=True)
+            remove_file(legacy[_HASH])
     except OSError:
         pass   # 읽기 전용 폴더 등 — 이전 파일은 그대로 남아 다음 스캔에서 재시도
 
@@ -131,4 +133,4 @@ def _distribute(legacy: Path, sources: list[Path], suffix: str) -> None:
         target = _sidecar(source, suffix)
         if not target.exists():
             shutil.copy2(legacy, target)   # 해시의 수정 시각 비교를 위해 시각 유지
-    legacy.unlink()
+    remove_file(legacy)

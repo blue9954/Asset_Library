@@ -19,6 +19,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .writable import make_writable
+
 
 class UpdaterError(RuntimeError):
     """sbsupdater 실행 실패 시 발생합니다."""
@@ -92,5 +94,6 @@ def upgrade_sbs(
             upgraded = candidates[0] if candidates else upgraded
 
         if upgraded.exists():
+            make_writable(sbs_path)
             shutil.copy2(str(upgraded), str(sbs_path))
         # 출력 파일 없음 = 업그레이드 불필요 (이미 최신 포맷) → 원본 그대로 유지

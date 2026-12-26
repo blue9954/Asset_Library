@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .sidecar import stars_path_for
+from .writable import make_writable, remove_file
 
 
 def get_rating(path: Path) -> int:
@@ -25,7 +26,8 @@ def set_rating(path: Path, stars: int) -> None:
     """별점 저장. stars=0 이면 파일 삭제."""
     sp = stars_path_for(path)
     if stars <= 0:
-        sp.unlink(missing_ok=True)
+        remove_file(sp)
         return
     sp.parent.mkdir(parents=True, exist_ok=True)
+    make_writable(sp)
     sp.write_text(str(min(5, stars)), encoding="utf-8")

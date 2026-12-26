@@ -35,6 +35,7 @@ from core.scanner import SBSFileInfo
 from core.sd_finder import SDToolPaths, find_sd_paths
 from core.sidecar import preview_path_for
 from core.version import APP_VERSION
+from core.writable import make_writable, remove_file, retry_writable
 from core.sp_batch_runner import SPBatchRunner, SPBatchSummary
 from core.sp_finder import SPToolPaths, find_sp_paths
 from core.sp_scanner import SPPFileInfo
@@ -438,6 +439,7 @@ class MainWindow(QMainWindow):
                 pass
         self._status_label.setText(str(info.sbs_path))
         if self._sd_paths and self._sd_paths.sd_app.exists():
+            make_writable(info.sbs_path)   # SD 에서 저장할 수 있도록 함
             subprocess.Popen([str(self._sd_paths.sd_app), str(info.sbs_path)])
         else:
             open_in_explorer(info.sbs_path.parent)
@@ -1262,7 +1264,7 @@ class MainWindow(QMainWindow):
                 paths.append(info.thumbnail_path)
             for path in paths:
                 if path.exists():
-                    path.unlink(missing_ok=True)
+                    remove_file(path)
                     count += 1
             # 재스캔 없이 카드 즉시 갱신
             self._replace_info(replace(info, hash_changed=True, thumbnail_path=None))
@@ -1318,7 +1320,7 @@ class MainWindow(QMainWindow):
         count = 0
         for folder in folders:
             try:
-                shutil.rmtree(folder)
+                shutil.rmtree(folder, onexc=retry_writable)
                 count += 1
             except OSError:
                 pass

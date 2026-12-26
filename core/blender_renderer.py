@@ -13,6 +13,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .writable import make_writable
+
 # ──────────────────────────────────────────────────
 # PBR 채널별 파일명 키워드 (우선순위 순)
 # ──────────────────────────────────────────────────
@@ -165,6 +167,7 @@ def render_sphere(
             raise BlenderRendererError(f"{label}을 찾을 수 없습니다: {path}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    make_writable(output_path)
     cmd = _build_blender_cmd(blender, blend, script, textures, output_path, resolution, exposure)
 
     try:

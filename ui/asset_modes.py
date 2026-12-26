@@ -28,8 +28,6 @@ _EMPTY_HINT = (
 
 
 def _scan_sbs(root: Path, cfg: AppConfig, progress_callback) -> list:
-    from utils.file_ops import clear_readonly
-    clear_readonly(root)
     output_dir = None
     if cfg.sbsar_output_mode == "custom" and cfg.sbsar_custom_output:
         output_dir = Path(cfg.sbsar_custom_output)

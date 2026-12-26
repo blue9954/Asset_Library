@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 
@@ -21,7 +20,6 @@ from tests.test_main_window import assets, window  # noqa: F401  (픽스처)
 from ui import scan_worker
 from ui.asset_modes import ALL_MODE, MODES
 from ui.scan_dialog import ScanDialog
-from utils import file_ops
 
 
 # ── 취소 도구 ─────────────────────────────────────────────────────────────────
@@ -71,13 +69,6 @@ def test_hash_and_tag_phases_stop(tmp_path):
     for step in (lambda: compute_hash(big), lambda: update_changed_flags(infos), lambda: load_tag_map(infos)):
         with pytest.raises(OperationCancelled), cancellable(lambda: True):
             step()
-
-
-def test_external_command_is_killed():
-    started = time.monotonic()
-    with pytest.raises(OperationCancelled), cancellable(lambda: True):
-        file_ops._run_cancellable([sys.executable, "-c", "import time; time.sleep(30)"])
-    assert time.monotonic() - started < 5
 
 
 # ── 다이얼로그 ────────────────────────────────────────────────────────────────

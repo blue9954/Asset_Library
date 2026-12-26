@@ -498,12 +498,10 @@ class SettingsDialog(QDialog):
         )
         if ans == QMessageBox.StandardButton.Yes:
             from pathlib import Path
+            from core.hasher import delete_hashes_in_folder
             cfg_path = Path(self._cfg.last_workspace)
             if cfg_path.exists():
-                count = 0
-                for h in cfg_path.rglob("*.sha256"):
-                    h.unlink(missing_ok=True)
-                    count += 1
+                count = delete_hashes_in_folder(cfg_path)
                 QMessageBox.information(self, "완료", f"{count}개의 해시 파일을 삭제했습니다.")
 
     def _open_env(self, env_path: Path) -> None:

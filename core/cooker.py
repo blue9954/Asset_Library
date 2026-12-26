@@ -8,6 +8,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from .writable import make_writable
+
 
 class CookerError(RuntimeError):
     """sbscooker 실행 실패 시 발생합니다."""
@@ -44,6 +46,7 @@ def cook_to_sbsar(
         실행 실패, 타임아웃, 출력 파일 미생성 시
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    make_writable(output_dir / f"{sbs_path.stem}.sbsar")
 
     cmd = [
         str(sbscooker),

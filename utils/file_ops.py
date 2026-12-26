@@ -3,58 +3,12 @@ utils/file_ops.py — 파일 탐색기 열기, 경로 복사 등 OS 연동 유�
 """
 from __future__ import annotations
 
-import stat
 import subprocess
 import sys
 from pathlib import Path
 
 from PySide6.QtGui import QClipboard
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
-
-from core.cancellation import OperationCancelled, check_cancelled
-from core.scanner import iter_paths
-
-
-def _run_cancellable(command: list[str]) -> None:
-    """외부 명령이 끝나기를 기다립니다. 취소되면 명령을 종료합니다."""
-    process = subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        while True:
-            try:
-                process.wait(timeout=0.1)
-                return
-            except subprocess.TimeoutExpired:
-                check_cancelled()
-    except OperationCancelled:
-        process.kill()
-        process.wait()
-        raise
-
-
-def clear_readonly(root: Path) -> int:
-    """
-    root 하위 모든 파일·폴더(dependencies 포함)의 읽기 전용을 해제하고
-    읽기+쓰기 권한을 부여합니다.
-
-    Windows: attrib -R "root\\*" /S /D 로 일괄 처리 후 chmod 로 보완.
-    반환값: 처리한 파일 수.
-    """
-    if sys.platform == "win32":
-        # root\* 와일드카드 + /S(하위 재귀) + /D(폴더 포함)
-        _run_cancellable(["attrib", "-R", str(root / "*"), "/S", "/D"])
-
-    _RW = stat.S_IREAD | stat.S_IWRITE
-    count = 0
-    for item in iter_paths(root):         # dependencies 포함, 제외 없음
-        try:
-            item.chmod(item.stat().st_mode | _RW)
-            if item.is_file():
-                count += 1
-        except OSError:
-            pass
-    return count
 
 
 def open_in_explorer(path: Path) -> None:

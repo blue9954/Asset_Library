@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .cancellation import check_cancelled
 from .scanner import SBSFileInfo
+from .writable import make_writable, remove_file
 
 _CHUNK = 65536   # 64 KB 청크로 읽기
 
@@ -38,6 +39,7 @@ def compute_hash(path: Path) -> str:
 def _write_hash_file(hash_path: Path, hex_digest: str, sbs_path: Path) -> None:
     hash_path.parent.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().isoformat(timespec="seconds")
+    make_writable(hash_path)
     hash_path.write_text(
         f"{hex_digest}  {sbs_path.name}  {timestamp}\n",
         encoding="utf-8",
@@ -103,8 +105,7 @@ def save_hash(info: SBSFileInfo) -> str:
 
 def delete_hash(info: SBSFileInfo) -> None:
     """해시 파일을 삭제합니다 (다음 실행 시 재렌더링 강제)."""
-    if info.hash_path.exists():
-        info.hash_path.unlink()
+    remove_file(info.hash_path)
 
 
 def delete_hashes_in_folder(folder: Path) -> int:
@@ -116,7 +117,7 @@ def delete_hashes_in_folder(folder: Path) -> int:
     """
     count = 0
     for h in folder.rglob("*.sha256"):
-        h.unlink(missing_ok=True)
+        remove_file(h)
         count += 1
     return count
 
@@ -130,7 +131,7 @@ def delete_sp_previews_in_folder(folder: Path) -> int:
     """
     count = 0
     for p in folder.rglob("*_preview.png"):
-        p.unlink(missing_ok=True)
+        remove_file(p)
         count += 1
     return count
 

@@ -17,6 +17,7 @@ from .asset_info import AssetFileInfo, select_targets
 from .config import AppConfig
 from .hasher import save_hash
 from .sidecar import preview_path_for
+from .writable import make_writable
 
 
 class ThumbnailStatus(Enum):
@@ -150,6 +151,7 @@ class ThumbnailWorker(QThread):
 
     def _process_one(self, info: AssetFileInfo) -> ThumbnailResult:
         thumb_path = preview_path_for(info.sbs_path)
+        make_writable(thumb_path)
         try:
             error = self._generate(info, thumb_path)
         except Exception as exc:  # 파일 하나의 오류로 배치 전체가 멈추지 않도록 함

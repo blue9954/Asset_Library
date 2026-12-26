@@ -20,6 +20,7 @@ from .blender_renderer import (
     render_sphere,
 )
 from .sidecar import preview_path_for
+from .writable import make_writable
 
 # basecolor 후보 키워드 (파일명 우선순위 순)
 _PRIORITY_KEYWORDS = (
@@ -119,6 +120,7 @@ def _save_as_thumbnail(src: Path, output_path: Path, resolution: int) -> None:
         with Image.open(src) as img:
             img = img.convert("RGB")
             img = img.resize((resolution, resolution), Image.LANCZOS)
+            make_writable(output_path)
             img.save(str(output_path), "PNG")
     except (OSError, SyntaxError) as exc:
         raise RendererError(f"이미지 변환 실패 ({src.name}): {exc}") from exc
@@ -407,6 +409,7 @@ def export_all_textures(
         sbsrender 실행 실패 또는 출력 파일 없음
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    make_writable(*output_dir.glob("*.png"))
     result = _run_render(sbsrender, sbsar_path, output_dir, resolution, timeout)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
@@ -444,6 +447,7 @@ def _save_channel(src: Path, dest: Path) -> None:
             img = img.convert("RGB")
             if img.size != (_PREVIEW_RESOLUTION, _PREVIEW_RESOLUTION):
                 img = img.resize((_PREVIEW_RESOLUTION, _PREVIEW_RESOLUTION), Image.LANCZOS)
+            make_writable(dest)
             img.save(str(dest), "PNG")
     except (OSError, SyntaxError) as exc:
         raise RendererError(f"채널 이미지 저장 실패 ({src.name}): {exc}") from exc
