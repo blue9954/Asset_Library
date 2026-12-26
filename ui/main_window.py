@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QRadioButton, QSlider, QSplitter,
+    QMainWindow, QMessageBox, QRadioButton, QSlider, QSplitter,
     QStatusBar, QToolBar, QVBoxLayout,
 )
 
@@ -43,7 +43,7 @@ from core.updater import UpdaterError, upgrade_sbs
 from ui.asset_modes import ALL_COLOR, ALL_LABEL, ALL_MODE, MODES, mode_for_path
 from ui.folder_tree_panel import FolderTreePanel
 from ui.progress_dialog import ProgressDialog
-from ui.scan_worker import ScanWorker
+from ui.scan_dialog import ScanDialog
 from ui.settings_dialog import SettingsDialog
 from ui.summary_dialog import SummaryDialog
 from ui.thumbnail_grid_panel import ThumbnailGridPanel
@@ -312,75 +312,44 @@ class MainWindow(QMainWindow):
             save_config(self._cfg)
 
     def _on_type_search_requested(self, mode: str, folder: Path) -> None:
+        if self._search_in(mode, folder):
+            self._remember_first_workspace(folder)
+
+    def _search_in(self, mode: str, folder: Path) -> bool:
+        """모드와 현재 폴더를 바꿔 검색합니다. 취소하면 둘 다 되돌리고 False 를 반환합니다."""
+        previous = self._mode, self._current_root
         self._set_mode(mode)
         self._current_root = folder
-        self._remember_first_workspace(folder)
-        self._scan_and_display(folder)
+        if self._scan_and_display(folder):
+            return True
+        self._set_mode(previous[0])
+        self._current_root = previous[1]
+        return False
 
     def _on_all_search_requested(self, folder: Path) -> None:
         """모든 파일 타입을 스캔하여 그리드에 표시합니다 (썸네일 생성 없음)."""
         self._on_type_search_requested(ALL_MODE, folder)
 
-    def _scan_and_display(self, root: Path) -> None:
-        """현재 모드로 스캔한 결과를 그리드에 표시합니다."""
+    def _scan_and_display(self, root: Path) -> bool:
+        """현재 모드로 스캔한 결과를 표시합니다. 취소하면 기존 목록을 그대로 두고 False 를 반환합니다."""
         modes = list(MODES) if self._mode == ALL_MODE else [self._mode]
         infos: list = []
-        self._tag_map = {}
+        tag_map: dict[Path, list[str]] = {}
         for mode in modes:
-            found, tag_map = self._run_scan(root, mode)
-            infos.extend(found)
-            self._tag_map.update(tag_map)
+            result = ScanDialog(root, mode, self._cfg, self).run()
+            if result is None:
+                self._status_label.setText("검색을 취소했습니다.")
+                return False
+            infos.extend(result[0])
+            tag_map.update(result[1])
 
-        self._infos = infos
+        self._infos   = infos
+        self._tag_map = tag_map
         self._active_tag = None
         self._grid.set_tag_counts(collect_tag_counts(infos, self._tag_map))
         self._apply_filter(self._search.text())
         self._update_status()
-
-    def _run_scan(self, root: Path, mode: str) -> tuple[list, dict]:
-        """백그라운드에서 스캔하는 동안 진행 다이얼로그를 표시하고 (파일 목록, 태그)를 반환합니다."""
-        ext = MODES[mode].file_type
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"{ext} 파일 스캔 중…")
-        dlg.setMinimumWidth(420)
-        dlg.setWindowFlags(
-            Qt.WindowType.Dialog |
-            Qt.WindowType.WindowTitleHint |
-            Qt.WindowType.CustomizeWindowHint,
-        )
-        v = QVBoxLayout(dlg)
-        v.setSpacing(12)
-        v.setContentsMargins(16, 16, 16, 16)
-        lbl = QLabel(f"{ext} 파일을 탐색하는 중입니다…")
-        bar = QProgressBar()
-        bar.setRange(0, 0)   # indeterminate (marquee)
-        v.addWidget(lbl)
-        v.addWidget(bar)
-
-        worker = ScanWorker(root, mode, self._cfg, self)
-        results: list = []
-
-        def _on_progress(count: int, name: str) -> None:
-            lbl.setText(f"{ext} 파일 {count}개 발견  |  {name}")
-
-        def _on_tag_progress(count: int, total: int) -> None:
-            lbl.setText(f"{ext} 태그 읽는 중 {count} / {total}")
-
-        def _on_finished(found: list) -> None:
-            results[:] = found
-            dlg.accept()
-
-        worker.progress.connect(_on_progress)
-        worker.tag_progress.connect(_on_tag_progress)
-        worker.finished.connect(_on_finished)
-        worker.start()
-        dlg.exec()
-        worker.wait()
-        tag_map = worker.tag_map
-        worker.deleteLater()
-        dlg.deleteLater()
-        return results, tag_map
+        return True
 
     # ── 공통 상태 표시 ────────────────────────────
     def _update_status(self) -> None:
@@ -938,8 +907,8 @@ class MainWindow(QMainWindow):
             root = self._resolve_batch_root(folder)
             if root is None:
                 return
-            self._set_mode(mode)
-            self._scan_and_display(root)
+            if not self._search_in(mode, root):
+                return
             infos        = self._infos
             changed_only = self._cfg.changed_only
 
@@ -1484,13 +1453,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "파일 없음", f"파일을 찾을 수 없습니다:\n{path}")
             self._folder_tree.refresh_favorites()
             return
-        folder = path.parent
-        self._current_root = folder
         # 파일 형식에 맞는 모드로 폴더를 스캔 (전체 모드는 그대로 유지)
         mode = mode_for_path(path)
-        if mode and self._mode != ALL_MODE:
-            self._set_mode(mode.key)
-        self._scan_and_display(folder)
+        key  = mode.key if mode and self._mode != ALL_MODE else self._mode
+        if not self._search_in(key, path.parent):
+            return
         # 파일명으로 검색 필터 적용
         self._search.setText(path.stem)
 

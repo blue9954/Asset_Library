@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import sidecar
+from .cancellation import check_cancelled
 from .scanner import SBSFileInfo
 
 
@@ -88,6 +89,7 @@ def load_tag_map(infos: list[SBSFileInfo], progress_callback=None) -> dict[Path,
     """
     tag_map: dict[Path, list[str]] = {}
     for count, info in enumerate(infos, 1):
+        check_cancelled()
         try:
             path = tags_path_for(info)
             tags = load_tags(path) if path.exists() else extract_tags(info.stem)

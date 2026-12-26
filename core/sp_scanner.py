@@ -12,7 +12,8 @@ from pathlib import Path
 
 from .asset_info import AssetFileInfo
 from .rater import get_rating
-from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded
+from .cancellation import OperationCancelled, check_cancelled
+from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded, iter_paths
 from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
 from .spp_extractor import get_texture_set_names
 
@@ -96,8 +97,8 @@ def scan_spp_files(
     """
     # 1단계: 경로만 수집 (stat 없이 빠르게)
     spp_paths = [
-        p for p in root.rglob("*.spp")
-        if not _is_excluded(p, exclude_dirs)
+        p for p in iter_paths(root)
+        if p.suffix.lower() == ".spp" and not _is_excluded(p, exclude_dirs)
         and "autosave" not in p.name.lower()
     ]
 
@@ -111,15 +112,20 @@ def scan_spp_files(
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
         future_map = {pool.submit(_process_one, p): p for p in spp_paths}
 
-        for future in concurrent.futures.as_completed(future_map):
-            try:
-                info = future.result()
-            except Exception:
-                info = None
-            if info is not None:
-                results.append(info)
-                if progress_callback:
-                    progress_callback(len(results), info.spp_path.name)
+        try:
+            for future in concurrent.futures.as_completed(future_map):
+                check_cancelled()
+                try:
+                    info = future.result()
+                except Exception:
+                    info = None
+                if info is not None:
+                    results.append(info)
+                    if progress_callback:
+                        progress_callback(len(results), info.spp_path.name)
+        except OperationCancelled:
+            pool.shutdown(wait=False, cancel_futures=True)   # 시작하지 않은 파일은 건너뜀
+            raise
 
     # 알파벳 정렬 (as_completed 는 완료 순이므로 마지막에 정렬)
     results.sort(key=lambda i: i.spp_path)

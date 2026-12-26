@@ -11,6 +11,27 @@ from pathlib import Path
 from PySide6.QtGui import QClipboard
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
+from core.cancellation import OperationCancelled, check_cancelled
+from core.scanner import iter_paths
+
+
+def _run_cancellable(command: list[str]) -> None:
+    """외부 명령이 끝나기를 기다립니다. 취소되면 명령을 종료합니다."""
+    process = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        while True:
+            try:
+                process.wait(timeout=0.1)
+                return
+            except subprocess.TimeoutExpired:
+                check_cancelled()
+    except OperationCancelled:
+        process.kill()
+        process.wait()
+        raise
+
 
 def clear_readonly(root: Path) -> int:
     """
@@ -22,16 +43,11 @@ def clear_readonly(root: Path) -> int:
     """
     if sys.platform == "win32":
         # root\* 와일드카드 + /S(하위 재귀) + /D(폴더 포함)
-        subprocess.run(
-            ["attrib", "-R", str(root / "*"), "/S", "/D"],
-            shell=False,
-            check=False,
-            capture_output=True,
-        )
+        _run_cancellable(["attrib", "-R", str(root / "*"), "/S", "/D"])
 
     _RW = stat.S_IREAD | stat.S_IWRITE
     count = 0
-    for item in root.rglob("*"):          # dependencies 포함, 제외 없음
+    for item in iter_paths(root):         # dependencies 포함, 제외 없음
         try:
             item.chmod(item.stat().st_mode | _RW)
             if item.is_file():

@@ -3,10 +3,12 @@ core/scanner.py — SBS / SBSAR 파일 재귀 탐색 + 메타데이터 수집
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .cancellation import check_cancelled
 from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
 
 # 기본 제외 폴더명
@@ -52,6 +54,18 @@ def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
     return path.name.startswith(".") or any(part in exclude_dirs for part in path.parts)
 
 
+def iter_paths(root: Path) -> Iterator[Path]:
+    """
+    root 하위의 모든 경로. 항목마다 취소 여부를 확인합니다.
+
+    rglob("*.sbs") 처럼 걸러서 찾으면 맞는 파일이 나올 때까지 취소할 수 없으므로,
+    확장자는 호출하는 쪽에서 거릅니다.
+    """
+    for path in root.rglob("*"):
+        check_cancelled()
+        yield path
+
+
 def _thumbnail_path(sbs_path: Path, sbsar_output_dir: Path | None = None) -> Path | None:
     """thumbnail/ 서브폴더의 _preview.png 후보 경로를 반환. 존재하지 않으면 None."""
     candidate = preview_path_for(sbs_path)
@@ -90,10 +104,12 @@ def scan_sbs_files(
     """
     results: list[SBSFileInfo] = []
 
-    for sbs_path in sorted(root.rglob("*.sbs")):
-        if _is_excluded(sbs_path, exclude_dirs):
-            continue
-
+    sbs_paths = sorted(
+        p for p in iter_paths(root)
+        if p.suffix.lower() == ".sbs" and not _is_excluded(p, exclude_dirs)
+    )
+    for sbs_path in sbs_paths:
+        check_cancelled()
         migrate_legacy_sidecars(sbs_path)
 
         stat = sbs_path.stat()

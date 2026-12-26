@@ -13,6 +13,7 @@ import hashlib
 from datetime import datetime
 from pathlib import Path
 
+from .cancellation import check_cancelled
 from .scanner import SBSFileInfo
 
 _CHUNK = 65536   # 64 KB 청크로 읽기
@@ -26,6 +27,7 @@ def compute_hash(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         while chunk := f.read(_CHUNK):
+            check_cancelled()
             h.update(chunk)
     return h.hexdigest()
 
@@ -140,6 +142,7 @@ def update_changed_flags(infos: list[SBSFileInfo]) -> list[SBSFileInfo]:
     """
     updated = []
     for info in infos:
+        check_cancelled()
         from dataclasses import replace
         updated.append(replace(info, hash_changed=check_changed(info)))
     return updated

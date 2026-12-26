@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from core.cancellation import OperationCancelled, cancellable
 from core.config import AppConfig
 from core.hasher import update_changed_flags
 from core.tagger import load_tag_map
@@ -22,6 +23,7 @@ class ScanWorker(QThread):
     tag_progress(count, total)  태그를 읽는 동안 발송
     finished(list)              스캔 완료 후 파일 정보 목록 발송
 
+    requestInterruption() 으로 취소하면 빈 목록을 보내고 cancelled 가 True 가 됩니다.
     finished 이후 tag_map 에 {원본 경로: 태그 목록}이 들어 있습니다.
     """
     progress = Signal(int, str)
@@ -34,12 +36,17 @@ class ScanWorker(QThread):
         self._mode = mode
         self._cfg  = cfg
         self.tag_map: dict[Path, list[str]] = {}
+        self.cancelled = False
 
     def run(self) -> None:
         try:
-            results = MODES[self._mode].scan(self._root, self._cfg, self.progress.emit)
-            results = update_changed_flags(results)
-            self.tag_map = load_tag_map(results, self._report_tags)
+            with cancellable(self.isInterruptionRequested):
+                results = MODES[self._mode].scan(self._root, self._cfg, self.progress.emit)
+                results = update_changed_flags(results)
+                self.tag_map = load_tag_map(results, self._report_tags)
+        except OperationCancelled:
+            self.cancelled = True
+            results = []
         except Exception:
             logging.exception("파일 스캔 실패: %s (%s)", self._root, self._mode)
             results = []

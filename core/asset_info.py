@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import ClassVar, TypeVar
 
 from .rater import get_rating
-from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded
+from .cancellation import check_cancelled
+from .scanner import DEFAULT_EXCLUDE_DIRS, _is_excluded, iter_paths
 from .sidecar import hash_path_for, migrate_legacy_sidecars, preview_path_for
 
 
@@ -82,12 +83,13 @@ def scan_assets(
     """
     wanted = frozenset(extensions)
     paths = sorted(
-        p for p in root.rglob("*")
+        p for p in iter_paths(root)
         if p.suffix.lower() in wanted and not _is_excluded(p, exclude_dirs) and p.is_file()
     )
 
     results: list[InfoT] = []
     for path in paths:
+        check_cancelled()
         try:
             migrate_legacy_sidecars(path)
             stat    = path.stat()
