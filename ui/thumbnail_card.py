@@ -152,6 +152,16 @@ class ThumbnailCard(QWidget):
     def is_checked(self) -> bool:
         return self._checked
 
+    @property
+    def has_pending_click(self) -> bool:
+        """더블클릭 여부를 기다리는 중인 클릭이 있으면 True."""
+        return self._click_timer.isActive()
+
+    @staticmethod
+    def size_for(card_size: int) -> QSize:
+        """썸네일 크기에 대한 카드 전체 크기 (이름·별점 행 포함)."""
+        return QSize(card_size + 8, card_size + 52)
+
     def set_selected(self, selected: bool) -> None:
         self._selected = selected
         self._update_border()
@@ -168,8 +178,7 @@ class ThumbnailCard(QWidget):
     # ── UI 구성 ───────────────────────────────────
 
     def _setup_ui(self) -> None:
-        # 별점 행이 추가되어 높이 증가 (+16 이름 + +16 별점 + 여백)
-        self.setFixedSize(self._card_size + 8, self._card_size + 52)
+        self.setFixedSize(self.size_for(self._card_size))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         modified = self._info.modified_at.strftime("%Y-%m-%d  %H:%M:%S")
         self.setToolTip(f"{self._info.sbs_path}\n수정일: {modified}")

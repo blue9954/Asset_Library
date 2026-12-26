@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self._workspace:      Path | None  = None
         self._current_root:   Path | None  = None
         self._active_tag:     str | None   = None
+        self._tag_map:        dict[Path, list[str]] = {}   # 스캔 때 읽은 태그
         self._mode:           str          = "SD"        # ui.asset_modes.MODES 의 키 또는 ALL_MODE
         self._last_clicked_info             = None        # 마지막 단일 클릭 카드
         self._min_rating:     int          = 0            # 별점 필터 (0 = 전체)
@@ -324,17 +325,20 @@ class MainWindow(QMainWindow):
         """현재 모드로 스캔한 결과를 그리드에 표시합니다."""
         modes = list(MODES) if self._mode == ALL_MODE else [self._mode]
         infos: list = []
+        self._tag_map = {}
         for mode in modes:
-            infos.extend(self._run_scan(root, mode))
+            found, tag_map = self._run_scan(root, mode)
+            infos.extend(found)
+            self._tag_map.update(tag_map)
 
         self._infos = infos
         self._active_tag = None
-        self._grid.set_tag_counts(collect_tag_counts(infos))
+        self._grid.set_tag_counts(collect_tag_counts(infos, self._tag_map))
         self._apply_filter(self._search.text())
         self._update_status()
 
-    def _run_scan(self, root: Path, mode: str) -> list:
-        """백그라운드에서 스캔하는 동안 진행 다이얼로그를 표시하고 결과를 반환합니다."""
+    def _run_scan(self, root: Path, mode: str) -> tuple[list, dict]:
+        """백그라운드에서 스캔하는 동안 진행 다이얼로그를 표시하고 (파일 목록, 태그)를 반환합니다."""
         ext = MODES[mode].file_type
 
         dlg = QDialog(self)
@@ -360,18 +364,23 @@ class MainWindow(QMainWindow):
         def _on_progress(count: int, name: str) -> None:
             lbl.setText(f"{ext} 파일 {count}개 발견  |  {name}")
 
+        def _on_tag_progress(count: int, total: int) -> None:
+            lbl.setText(f"{ext} 태그 읽는 중 {count} / {total}")
+
         def _on_finished(found: list) -> None:
             results[:] = found
             dlg.accept()
 
         worker.progress.connect(_on_progress)
+        worker.tag_progress.connect(_on_tag_progress)
         worker.finished.connect(_on_finished)
         worker.start()
         dlg.exec()
         worker.wait()
+        tag_map = worker.tag_map
         worker.deleteLater()
         dlg.deleteLater()
-        return results
+        return results, tag_map
 
     # ── 공통 상태 표시 ────────────────────────────
     def _update_status(self) -> None:
@@ -390,9 +399,9 @@ class MainWindow(QMainWindow):
     def _apply_filter(self, text: str) -> None:
         if self._active_tag is not None:
             if isinstance(self._active_tag, frozenset):
-                filtered = files_for_tags(self._active_tag, self._infos)
+                filtered = files_for_tags(self._active_tag, self._infos, self._tag_map)
             else:
-                filtered = files_for_tag(self._active_tag, self._infos)
+                filtered = files_for_tag(self._active_tag, self._infos, self._tag_map)
         elif text.strip():
             filtered = [i for i in self._infos if text.lower() in i.stem.lower()]
         else:
@@ -420,21 +429,9 @@ class MainWindow(QMainWindow):
 
     def _apply_sort(self, infos: list) -> list:
         reverse = not self._sort_asc
-        if self._sort_key == "date":
-            def _key(i):
-                try:
-                    return i.sbs_path.stat().st_mtime
-                except OSError:
-                    return 0.0
-        elif self._sort_key == "size":
-            def _key(i):
-                try:
-                    return i.sbs_path.stat().st_size
-                except OSError:
-                    return 0
-        else:
-            def _key(i):
-                return i.stem.lower()
+        # 스캔 때 얻은 값을 사용 — 정렬할 때마다 모든 파일을 다시 조회하지 않음
+        keys = {"date": lambda i: i.modified_at, "size": lambda i: i.file_size}
+        _key = keys.get(self._sort_key, lambda i: i.stem.lower())
         return sorted(infos, key=_key, reverse=reverse)
 
     # ── 카드 이벤트 ───────────────────────────────
