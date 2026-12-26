@@ -48,8 +48,8 @@ class SBSFileInfo:
 
 
 def _is_excluded(path: Path, exclude_dirs: frozenset[str]) -> bool:
-    """경로의 어느 부분이라도 제외 폴더명이면 True."""
-    return any(part in exclude_dirs for part in path.parts)
+    """파일명이 '.'으로 시작하거나(.sbs, ._a.psd 등) 경로의 어느 부분이라도 제외 폴더명이면 True."""
+    return path.name.startswith(".") or any(part in exclude_dirs for part in path.parts)
 
 
 def _thumbnail_path(sbs_path: Path, sbsar_output_dir: Path | None = None) -> Path | None:
