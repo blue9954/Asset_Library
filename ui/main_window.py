@@ -34,6 +34,7 @@ from core.psd_batch_runner import PSDThumbnailWorker
 from core.scanner import SBSFileInfo
 from core.sd_finder import SDToolPaths, find_sd_paths
 from core.sidecar import preview_path_for
+from core.version import APP_VERSION
 from core.sp_batch_runner import SPBatchRunner, SPBatchSummary
 from core.sp_finder import SPToolPaths, find_sp_paths
 from core.sp_scanner import SPPFileInfo
@@ -77,7 +78,7 @@ class MainWindow(QMainWindow):
 
     # ── UI 구성 ───────────────────────────────────
     def _setup_ui(self) -> None:
-        self.setWindowTitle("Asset Library Tool")
+        self.setWindowTitle(f"Asset Library Tool v{APP_VERSION}")
         self.resize(1200, 750)
 
         self._build_menubar()

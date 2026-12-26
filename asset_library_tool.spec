@@ -2,7 +2,31 @@
 # PyInstaller 빌드 명세 — Asset Library Tool
 # 실행: pyinstaller asset_library_tool.spec
 
+import runpy
+from pathlib import Path
+
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+    VarFileInfo, VarStruct, VSVersionInfo,
+)
+
 block_cipher = None
+
+# exe 파일 속성의 버전 정보 (core/version.py 기준)
+APP_VERSION = runpy.run_path(str(Path(SPECPATH) / 'core' / 'version.py'))['APP_VERSION']
+_numbers = (tuple(int(n) for n in APP_VERSION.split('.')) + (0, 0, 0, 0))[:4]
+version_info = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=_numbers, prodvers=_numbers),
+    kids=[
+        StringFileInfo([StringTable('041204B0', [
+            StringStruct('FileDescription', 'Asset Library Tool'),
+            StringStruct('ProductName', 'Asset Library Tool'),
+            StringStruct('FileVersion', APP_VERSION),
+            StringStruct('ProductVersion', APP_VERSION),
+        ])]),
+        VarFileInfo([VarStruct('Translation', [0x0412, 1200])]),
+    ],
+)
 
 a = Analysis(
     ['main.py'],
@@ -86,6 +110,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=version_info,
 )
 
 coll = COLLECT(

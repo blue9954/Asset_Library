@@ -11,12 +11,15 @@ import argparse
 import sys
 from pathlib import Path
 
+from core.version import APP_VERSION
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sd_library_cli",
         description="SD Library Tool - CLI 배치 렌더링",
     )
+    p.add_argument("--version",     action="version", version=APP_VERSION)
     p.add_argument("--input",       required=True,  help="탐색할 루트 폴더 경로")
     p.add_argument("--sd-path",     default="",     help="sbsrender.exe 경로 (생략 시 자동 탐색)")
     p.add_argument("--sbsar-output",default="",     help="SBSAR 출력 폴더 (생략 시 SBS 파일 폴더)")
